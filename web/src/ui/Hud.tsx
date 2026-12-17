@@ -1,9 +1,11 @@
+import * as Popover from "@radix-ui/react-popover";
 import { useEffect, useRef, useState } from "react";
 import {
   Box,
   Clapperboard,
   EyeOff,
   Flag,
+  Focus,
   LayoutGrid,
   Maximize,
   Pause,
@@ -26,9 +28,13 @@ import type { CameraPreset } from "../scene/sceneEngine";
 import { Crest, Hourglass, pieceGlyph } from "./Heraldry";
 import { MoveLedger } from "./MoveLedger";
 
+import { armies, type Lineup } from "../core/armies";
 interface HudProps {
+  lineup?: Lineup;
   snapshot: GameSnapshot;
   muted: boolean;
+  volume: number;
+  onVolume: (value: number) => void;
   fps: number;
   onNewGame: () => void;
   onUndo: () => void;
@@ -37,6 +43,7 @@ interface HudProps {
   onFullscreen: () => void;
   onSettings: () => void;
   onCamera: (preset: CameraPreset) => void;
+  onResetView: (side: "white" | "black") => void;
   onFlipCamera: () => void;
   cameraFlipped: boolean;
   tactical: boolean;
@@ -59,9 +66,11 @@ const DEMO_SPEEDS: { label: string; value: number }[] = [
 ];
 
 const DIFFICULTY_SHORT: Record<string, string> = {
+  beginner: "Page",
   easy: "Squire",
   medium: "Knight",
   hard: "Warlord",
+  expert: "Grandmaster",
 };
 
 const CAMERA_BUTTONS: { key: CameraPreset; label: string }[] = [
@@ -79,16 +88,20 @@ function formatClock(ms: number): string {
 }
 
 export function Hud({
+  lineup,
   snapshot,
   muted,
   fps,
   onNewGame,
   onUndo,
   onResign,
+  volume,
+  onVolume,
   onToggleSound,
   onFullscreen,
   onSettings,
   onCamera,
+  onResetView,
   onFlipCamera,
   cameraFlipped,
   tactical,
@@ -223,6 +236,7 @@ export function Hud({
                 ? "—"
                 : snapshot.thinking
                   ? "Thinking…"
+                  : lineup ? (snapshot.turn === "w" ? "White" : "Black") + " · " + armies[lineup[snapshot.turn]].name
                   : snapshot.turn === "w"
                     ? "Ivory"
                     : "Obsidian"}
@@ -274,9 +288,30 @@ export function Hud({
           <IconButton title="New game" onClick={onNewGame}>
             <Swords size={16} />
           </IconButton>
-          <IconButton title={muted ? "Unmute" : "Mute"} onClick={onToggleSound}>
-            {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
-          </IconButton>
+          <Popover.Root>
+            <Popover.Trigger className="mc-btn mc-icon-btn" aria-label="Game volume" title="Game volume">
+              {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content side="bottom" align="end" sideOffset={8} collisionPadding={10}
+                aria-label="Sound controls" className="mc-slate pointer-events-auto z-[100] w-60 max-w-[92vw] p-3 text-[#f6e4bc]">
+                <div className="flex items-center justify-between text-sm">
+                  <label htmlFor="game-level" className="mc-display tracking-wider">Volume</label>
+                  <span className="tabular-nums">{muted ? 0 : volume}%</span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button type="button" className="mc-btn mc-icon-btn" aria-label={muted ? "Unmute" : "Mute"}
+                    title={muted ? "Unmute" : "Mute"} onClick={onToggleSound}>
+                    {muted ? <VolumeX size={17} /> : <Volume2 size={17} />}
+                  </button>
+                  <input id="game-level" type="range" min={0} max={100} step={1}
+                    className="h-11 min-w-0 flex-1 cursor-pointer touch-none accent-[#dfb665]"
+                    value={muted ? 0 : volume} aria-valuetext={(muted ? 0 : volume) + "%"}
+                    onChange={e => onVolume(e.currentTarget.valueAsNumber)} />
+                </div>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
           <IconButton title="Fullscreen" onClick={onFullscreen}>
             <Maximize size={16} />
           </IconButton>
@@ -378,6 +413,27 @@ export function Hud({
       {/* Spoils tucks under the top bar on desktop — it is short and clear of
           the board. */}
       <div className="mc-rise pointer-events-auto absolute right-4 top-24 hidden w-56 lg:block xl:w-60">{spoils}</div>
+
+      <div className="pointer-events-auto absolute bottom-3 right-3 z-20 sm:bottom-4 sm:right-4">
+        <button
+          type="button"
+          title="Reset view to center"
+          aria-label="Reset view to center"
+          className="mc-btn flex items-center gap-2"
+          style={{ padding: "0.65rem 0.85rem" }}
+          disabled={snapshot.busy}
+          onClick={() => {
+            const color = snapshot.mode === "hotseat" ? snapshot.turn : snapshot.playerColor;
+            const side = color === "b" ? "black" : "white";
+            setActivePreset(side);
+            setCameraMenuOpen(false);
+            onResetView(side);
+          }}
+        >
+          <Focus size={17} aria-hidden="true" />
+          <span className={demo ? "hidden lg:inline" : undefined}>Reset view</span>
+        </button>
+      </div>
 
       {/* Chronicle: a small corner sigil that unfurls the record on demand. The
           wrapper stays click-through so the board keeps every tap that is not

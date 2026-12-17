@@ -14,9 +14,15 @@ import { CastleHall, buildEnvironmentMap, disposeEnvironment } from "./environme
 import { EffectsSystem, ShakeSystem } from "./effects";
 import { FACTION_ACCENT, PieceFactory, PieceView, type ClipName, type TemplateKey } from "./pieces";
 import { PostFX } from "./postfx";
-import { QUALITY_SETTINGS, type QualityPreset } from "./quality";
+import { SpellSparks, windUpBlast, bladeTrail } from "./combatEffects";
+import { throwSpear, meteorShower, bloom, flamingArrow, poisonCut, fallingSword, holyLight, crimsonBeam, venomDrip, venomThroes, toxicPool, flippedSlab, rockfall } from "./royalSpells";
+import { CaptureBlood } from "./captureBlood";
+import { floorSpikes } from "./floorSpikes";
+import { handSpears, type PoseHook } from "./handSpears";
+import { boardRatio, measuredFps, MIN_AUTO_SCALE, QUALITY_SETTINGS, type QualityPreset } from "./quality";
 import { disposeSurfaces } from "./detail";
 import { readReviewState } from "./reviewState";
+import { armies, type Lineup } from "../core/armies";
 import { SPELL_LOOK, SpellLightPool, SpellOrb } from "./spells";
 import { disposeStrikeAssets, spawnGroundWave, spawnPillar, spawnSlash } from "./strikes";
 import {
@@ -29,6 +35,7 @@ import {
 } from "../core/combatMachine";
 import { rng } from "../core/rng";
 import { Ease, type Easing, TweenManager, wait } from "./tween";
+import { keepShaderPrograms } from "./shaderCache";
 
 export type CameraPreset = "white" | "black" | "top" | "cinematic";
 
@@ -48,9 +55,10 @@ interface CameraShot {
   target: THREE.Vector3;
 }
 
+const CLOSE_VIEW_DISTANCE = 1.45;
 const CAMERA_SHOTS: Record<CameraPreset, CameraShot> = {
-  white: { position: new THREE.Vector3(0, 6.4, 8.6), target: new THREE.Vector3(0, 0.35, 0) },
-  black: { position: new THREE.Vector3(0, 6.4, -8.6), target: new THREE.Vector3(0, 0.35, 0) },
+  white: { position: new THREE.Vector3(0, 7.95, 7.35), target: new THREE.Vector3(0, 0.35, 0) },
+  black: { position: new THREE.Vector3(0, 7.95, -7.35), target: new THREE.Vector3(0, 0.35, 0) },
   top: { position: new THREE.Vector3(0, 12.4, 0.35), target: new THREE.Vector3(0, 0.2, 0) },
   cinematic: { position: new THREE.Vector3(9.6, 3.6, 6.8), target: new THREE.Vector3(-0.4, 0.5, -0.4) },
 };
@@ -250,7 +258,7 @@ const STRIKES: Record<PieceKind, StrikeProfile> = {
     aftershock: 0.3,
     hold: 0.09,
   },
-  // Never reached — the sorceress burns her victims from her own square.
+  // Close-range queens, including the Templar assassin.
   q: {
     zoom: 8,
     charge: 1.3,
@@ -348,6 +356,7 @@ export class SceneEngine {
   /** Rainforest dressing — only staged by the Sun Temple map. */
   private jungle: JungleOverlay;
   private board = new BoardView();
+  private blood = new CaptureBlood();
   private effects = new EffectsSystem();
   /**
    * The only point lights sorcery is ever allowed to use. They are added to the
@@ -359,6 +368,17 @@ export class SceneEngine {
   private shake = new ShakeSystem();
   private tweens = new TweenManager();
   private factory = new PieceFactory();
+  private lineup?: Lineup;
+  setArmies(lineup?: Lineup) {
+    this.lineup = lineup;
+    this.factory.setArmies(lineup);
+  }
+
+  private palette(color: Faction) {
+    if (!this.lineup) return SPELL_LOOK[color];
+    const { flame } = armies[this.lineup[color]];
+    return { core: 0xfffaff, flame, ember: flame, light: flame };
+  }
   private postfx: PostFX;
 
   private pieces = new Map<SquareId, PieceView>();
@@ -389,7 +409,14 @@ export class SceneEngine {
   /** Online move interceptor; null in every offline mode. */
   private moveSink: ((from: SquareId, to: SquareId, promotion?: PieceKind) => boolean) | null = null;
   private hoveredPiece: PieceView | null = null;
-  private pointerDownAt: { x: number; y: number; square: SquareId | null } | null = null;
+  private pointerDownAt: {
+    id: number;
+    x: number;
+    y: number;
+    held?: { square: SquareId; piece: PieceView };
+    dragging: boolean;
+  } | null = null;
+  private droppedPiece: PieceView | null = null;
   private legalTargets = new Map<SquareId, boolean>();
   private previewing = false;
 
@@ -431,6 +458,8 @@ export class SceneEngine {
   private phase: CombatPhase = "done";
   /** Beats cut short by the watchdog. Non-zero is a defect signal for QA. */
   private beatTimeouts = 0;
+  /** Pose overrides that must run after every mixer has posed its skeleton this frame. */
+  private readonly poseHooks = new Set<PoseHook>();
   /** True wall time of the last capture beat's visual performance, in ms. */
   private lastBeatMs = 0;
   /** Longest capture beat observed this session, in ms. */
@@ -463,6 +492,7 @@ export class SceneEngine {
   private introSkipped = false;
   private orbiting = false;
   private cameraFlipped = false;
+  private viewRevision = 0;
   /** Flat top-down map: sculpts swap for counters and the world is struck. */
   private tactical = false;
   /** The 3D framing to drop back into when the map is folded away. */
@@ -479,7 +509,8 @@ export class SceneEngine {
    * fires, whatever the frame rate.
    */
   private userQualityPin = false;
-  private lastFpsReport = 0;
+  private lastFpsReport = performance.now();
+  private resolutionScale = 1;
 
   constructor(
     private canvas: HTMLCanvasElement,
@@ -516,9 +547,11 @@ export class SceneEngine {
       powerPreference: "high-performance",
       alpha: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, settings.maxPixelRatio));
+    // Battle effects would otherwise recompile their shaders on every capture.
+    keepShaderPrograms(this.renderer);
     this.renderer.shadowMap.enabled = settings.shadows;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    // Soft-edged shadows: a hard PCF edge read as a cut-out under the figures.
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = look.exposure;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -535,11 +568,13 @@ export class SceneEngine {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.07;
     this.controls.rotateSpeed = 0.55;
-    this.controls.minDistance = 4.5;
+    this.controls.minDistance = CLOSE_VIEW_DISTANCE;
     this.controls.maxDistance = 17;
     this.controls.minPolarAngle = 0.12;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.08;
     this.controls.enablePan = false;
+    this.controls.zoomToCursor = true;
+    this.controls.screenSpacePanning = false;
     this.controls.target.copy(CAMERA_SHOTS.white.target);
     this.controls.autoRotateSpeed = 0.45;
 
@@ -551,7 +586,7 @@ export class SceneEngine {
     this.scene.add(this.jungle.group);
     this.scene.add(this.board.group);
     this.board.applyArena(look);
-    this.scene.add(this.effects.group);
+    this.scene.add(this.effects.group,this.blood.group);
     // Three slots: the gathering fire, the killing bolt and a judgement column
     // can all be alight at once. Anything beyond that goes unlit rather than
     // growing the set. Presets without post-processing stay entirely unlit.
@@ -580,7 +615,7 @@ export class SceneEngine {
     this.factory.onClip((keys, name, clip) => this.adoptClip(keys, name, clip));
     this.controller.setAnimator((event) => this.animateMove(event));
     this.controller.on("state", (snapshot) => this.onState(snapshot));
-    this.controller.on("reset", () => this.rebuildPieces());
+    this.controller.on("reset", () => { this.blood.clear(); this.rebuildPieces(); });
     this.controller.on("illegal", ({ from }) => this.rejectMove(from));
     this.controller.on("gameover", () => void this.playEndCinematic());
     this.handleResize();
@@ -700,7 +735,9 @@ export class SceneEngine {
           const ax = (a.x * 0.5 + 0.5) * w;
           const ay = (-a.y * 0.5 + 0.5) * h;
           const by = (-b.y * 0.5 + 0.5) * h;
-          const halfPx = Math.abs(ay - by);
+          const halfPx = sprite.material.sizeAttenuation
+            ? Math.abs(ay - by)
+            : (h * cam.projectionMatrix.elements[5] * sprite.scale.y) / 4;
           shots.push({
             name: node.name,
             x: Number(ax.toFixed(1)),
@@ -1162,6 +1199,7 @@ export class SceneEngine {
     // middle of a move. Warm once more when the stream lands. prewarmShaders()
     // is simulation-transparent (it snapshots and restores the clock, frame
     // times and bound render target), so this is safe with a game in progress.
+    if (this.lineup) return; // All procedural clips are already available.
     void this.factory.warmClips().then(() => {
       if (this.disposed) return;
       this.prewarmShaders();
@@ -1203,6 +1241,7 @@ export class SceneEngine {
     this.frameId = requestAnimationFrame(loop);
   }
 
+  private lastIdleShadow = -Infinity;
   private frame(): void {
     // With autoReset off, one reset here makes renderer.info sum every
     // pass this frame instead of reporting only the last one.
@@ -1212,7 +1251,9 @@ export class SceneEngine {
     // clamped delta below - but recording the clamped value made every frame
     // sample exactly 50ms and destroyed the distribution.
     const rawFrameMs = Math.max(0, now - this.lastFrameTime);
-    const delta = Math.min(0.05, Math.max(0, (now - this.lastFrameTime) / 1000));
+    // A menu orbit does not need to drive a high-refresh laptop at full power.
+    if (this.attract && !this.review.probe && rawFrameMs < 32) return;
+    const delta = Math.min(0.05, rawFrameMs / 1000);
     this.lastFrameTime = now;
     this.elapsed += delta;
 
@@ -1228,12 +1269,14 @@ export class SceneEngine {
     this.jungle.update(delta, this.camera);
     this.board.update(delta);
     this.effects.update(delta);
+    this.blood.update(delta);
     this.shake.update(delta);
 
     for (const piece of this.pieces.values()) piece.update(delta, this.elapsed);
     for (const piece of this.motion) piece.update(delta, this.elapsed);
     for (const piece of this.captured) piece.update(delta, this.elapsed);
     for (const piece of this.promotionViews) piece.update(delta, this.elapsed);
+    for (const hook of this.poseHooks) hook(delta);
 
     if (this.promotionGroup) {
       this.promotionGroup.children.forEach((child, index) => {
@@ -1259,6 +1302,19 @@ export class SceneEngine {
     this.controls.autoRotateSpeed = this.attract ? 0.45 : this.showcaseOrbitSpeed;
     this.controls.update();
 
+    const economical = this.preset === "low" || this.preset === "medium";
+    for (const piece of this.allPieces()) {
+      const distance = this.camera.position.distanceToSquared(piece.container.position);
+      piece.setBoardDetail(economical && distance > 36);
+    }
+    // Keep moving shadows in sync. Only idle poses can reuse the depth map.
+    const shadows = this.renderer.shadowMap;
+    shadows.autoUpdate = this.preset !== "medium" || this.motion.size > 0 ||
+      !!this.pointerDownAt || !!this.promotionGroup;
+    if (shadows.autoUpdate || now - this.lastIdleShadow >= 125) {
+      shadows.needsUpdate = true;
+      this.lastIdleShadow = now;
+    }
     this.camera.position.add(this.shake.offset);
     this.postfx.render(delta);
     this.camera.position.sub(this.shake.offset);
@@ -1268,7 +1324,7 @@ export class SceneEngine {
       if (this.probeFrameTimes.length > 2000) this.probeFrameTimes.shift();
     }
     this.guardAgainstBlackFrames();
-    this.sampleFps(delta);
+    this.sampleFps(rawFrameMs, now);
   }
 
   /**
@@ -1314,49 +1370,40 @@ export class SceneEngine {
     return true;
   }
 
-  private sampleFps(delta: number): void {
-    if (delta <= 0) return;
-    this.fpsSamples.push(1 / delta);
-    if (this.fpsSamples.length > 120) this.fpsSamples.shift();
-    if (this.elapsed - this.lastFpsReport < 1) return;
-    this.lastFpsReport = this.elapsed;
-    const average = this.fpsSamples.reduce((sum, value) => sum + value, 0) / this.fpsSamples.length;
+  private sampleFps(frameMs: number, now: number): void {
+    if (document.hidden || frameMs <= 0) return;
+    this.fpsSamples.push(frameMs);
+    if (now - this.lastFpsReport < 1000) return;
+    this.lastFpsReport = now;
+    const average = measuredFps(this.fpsSamples);
+    this.fpsSamples.length = 0;
     this.callbacks.onFps(Math.round(average));
 
-    // One automatic step down if the detected preset is clearly too heavy.
-    // A pinned preset never steps down: recompiling lit materials mid-capture
-    // would invalidate the pixel diff.
-    if (this.review.pinQuality) return;
-    // An explicit Settings choice outranks the guard (see setUserQualityPin).
-    if (this.userQualityPin) return;
-    if (this.elapsed < 8 || this.fpsSamples.length < 100) return;
-    // Defend the 60fps target, not a 40fps floor. The old 40fps gate let the
-    // auto-detected ultra preset park at 43-47fps forever: fast enough to skip
-    // the step-down, far short of the frame budget. 58fps leaves headroom for
-    // sampling jitter without oscillating around exactly 60.
-    if (average >= 58) return;
-    // Rate-limit rather than fire once: one step is often not enough to reach
-    // budget, but stepping every frame would thrash the program cache.
-    if (this.elapsed - this.lastQualityStepAt < 6) return;
-    const order: QualityPreset[] = ["low", "medium", "high", "ultra"];
-    const index = order.indexOf(this.preset);
-    if (index <= 0) {
-      this.autoAdjusted = true;
+    // Avoid changing buffers during a move or while warming the first frame.
+    if (this.attract || this.review.pinQuality || this.userQualityPin || !this.factory.isReady ||
+        this.pointerDownAt || this.motion.size || this.promotionGroup || this.controller.getSnapshot().busy) return;
+    if (this.lastQualityStepAt < 0) {
+      this.lastQualityStepAt = now;
       return;
     }
+    if (now - this.lastQualityStepAt < 3500 || average >= 55) return;
+    if (this.preset === "low") {
+      if (average >= 32 || this.resolutionScale <= MIN_AUTO_SCALE) return;
+      this.resolutionScale = MIN_AUTO_SCALE;
+      this.handleResize();
+    } else {
+      const next = this.preset === "ultra" ? "high" : this.preset === "high" ? "medium" : "low";
+      this.setQuality(next);
+      this.callbacks.onQualityAdjusted(next);
+    }
+    this.lastQualityStepAt = now;
     this.autoAdjusted = true;
-    this.lastQualityStepAt = this.elapsed;
-    // Frame history describes the preset we are leaving, so discard it or the
-    // next window immediately re-triggers on stale samples.
-    this.fpsSamples = [];
-    const next = order[index - 1];
-    this.setQuality(next);
-    this.callbacks.onQualityAdjusted(next);
   }
 
   // ------------------------------------------------------------------- pieces
 
   private rebuildPieces(): void {
+    this.cancelPointer();
     // Selection is GAME state and must survive a RENDER-state rebuild. An
     // automatic quality step-down rebuilds every sculpt mid-turn; dropping
     // the selection there makes a player's in-progress move silently vanish
@@ -1498,7 +1545,8 @@ export class SceneEngine {
           const budget = spec ? spec.budget * 1000 : 6000;
           this.lastBeatBudgetMs = budget;
           const beatStartedAt = performance.now();
-          const performance$ = RANGED_KINDS.includes(piece.kind)
+          const army = this.lineup?.[piece.color];
+          const performance$ = (army ? army === "wizards" || army === "robots" || (army === "templars" && (piece.kind === "b" || piece.kind === "n")) : RANGED_KINDS.includes(piece.kind))
             ? // The casters kill at range; everyone else walks into the blow.
               this.playSpellCinematic(piece, victim, from, to, strikeSquare)
             : this.playCaptureCinematic(piece, victim, from, to, strikeSquare);
@@ -1546,7 +1594,7 @@ export class SceneEngine {
       }
       void this.sendToTray(victim);
     } else {
-      await this.glide(piece, from, to, event.kind === "n");
+      if (piece !== this.droppedPiece) await this.glide(piece, from, to, event.kind === "n");
       audio.play("place", 0.55);
     }
 
@@ -1657,18 +1705,19 @@ export class SceneEngine {
     const gait = GAITS[piece.kind];
     const clip: "walk" | "run" = arc && piece.hasClip("run") ? "run" : "walk";
     const onFoot =
-      !this.tactical && settings.characterAnimations && piece.hasAnimations && piece.hasClip(clip);
+      !this.tactical && (settings.characterAnimations || !!this.lineup) && piece.hasAnimations && piece.hasClip(clip);
 
     // Longer moves take more steps rather than a faster slide.
     const tiles = Math.max(0.6, distance / TILE);
     const steps = Math.max(2, Math.round(tiles * gait.stepsPerTile * (arc ? 0.8 : 1)));
     const cadence = gait.cadence * hurry * (arc ? 1.5 : 1);
     const time = onFoot
-      ? THREE.MathUtils.clamp(steps / cadence, 0.34, 2.4)
+      ? THREE.MathUtils.clamp(steps / cadence, 0.34, this.lineup ? 0.95 : 2.4)
       : Math.min(0.72, 0.24 + distance * 0.055) / hurry;
     // The realised cadence, after the clamp — this is what the legs must match.
-    const stepRate = steps / time;
-    const height = arc ? 0.85 + distance * 0.08 : 0.06;
+    // A leaping rider makes one bounding stride through the air, not a run.
+    const stepRate = arc ? 2 / time : steps / time;
+    const height = arc ? 0.5 + distance * 0.1 : 0.06;
     const trails = settings.captureParticles >= 34 && distance > TILE * 0.6;
     let nextTrail = 0.18;
     // A fraction of a step, so the first boot lands just after the push-off
@@ -1676,6 +1725,8 @@ export class SceneEngine {
     let nextStep = 0.34;
 
     if (arc) {
+      // Square up on the landing square first, then kick off.
+      if (onFoot) await piece.turnTowards(to, this.tweens, 0.16);
       // Kicking off: grit thrown back off the tile the rider leaves behind.
       piece.flareAura(0.4);
       this.effects.spawnBurst(from.clone().setY(BOARD_TOP + 0.06), 0xc7ac82, trails ? 10 : 5, {
@@ -1688,10 +1739,17 @@ export class SceneEngine {
     }
 
     const marching = onFoot && piece.startMarch(clip, stepRate);
+    // Horizontal, across the direction of travel: pitching about it tips the
+    // figure's front up or down.
+    const pitchAxis = new THREE.Vector3().subVectors(to, from).setY(0).normalize().cross(new THREE.Vector3(0, 1, 0));
+    if (pitchAxis.lengthSq() < 1e-6) pitchAxis.set(1, 0, 0);
+    pitchAxis.normalize();
     // A ground march holds a constant speed through the middle of the move; a
     // slide and a leap keep their eased curves.
+    // A leap crosses at a near-constant speed (it is ballistic), eased only
+    // at take-off and landing, so it reads as a jump rather than a hover.
     const easing: Easing = arc
-      ? Ease.inOutCubic
+      ? (t) => 0.72 * t + 0.28 * (0.5 - 0.5 * Math.cos(Math.PI * t))
       : marching
         ? strideEasing(Math.min(0.3, 1.1 / steps))
         : Ease.inOutQuart;
@@ -1701,7 +1759,12 @@ export class SceneEngine {
       easing,
       onUpdate: (t) => {
         piece.container.position.lerpVectors(from, to, t);
-        piece.container.position.y = from.y + Math.sin(Math.PI * t) * height;
+        if (arc) {
+          // A parabola, and the body pitches with it: chest up off the
+          // ground, level at the top, leaning into the landing.
+          piece.container.position.y = from.y + 4 * t * (1 - t) * height;
+          piece.container.quaternion.setFromAxisAngle(pitchAxis, 0.26 * Math.sin(2 * Math.PI * t));
+        } else piece.container.position.y = from.y + Math.sin(Math.PI * t) * height;
         // Footfalls: the boot itself, plus the grit it lifts off the stone. The
         // rider is in the air, so its run makes no contact until it lands.
         if (!arc && steps > 0) {
@@ -1729,6 +1792,7 @@ export class SceneEngine {
       },
     });
     piece.container.position.copy(to);
+    if (arc) piece.container.quaternion.identity();
     if (marching) piece.stopMarch(0.2);
     if (arc) this.shake.add(0.05);
   }
@@ -1858,7 +1922,13 @@ export class SceneEngine {
     const profile = STRIKES[attacker.kind];
     const settings = QUALITY_SETTINGS[this.preset];
     const direction = to.clone().sub(from).normalize();
-    const standoff = to.clone().sub(direction.clone().multiplyScalar(TILE * 0.52));
+    const blade = attacker.visual.getObjectByName("BladeTip");
+    // Contact reach in rig units, scaled with the actual figure on this board.
+    const reach = attacker.kind === "k" ? 0.81 : attacker.kind === "q" ? 0.56 : 0.68;
+    // The monster bishop kills at arm's length plus a spear: it stops further off.
+    const spears = this.lineup?.[attacker.color] === "monsters" && attacker.kind === "b";
+    const clearance = blade ? reach * blade.getWorldScale(new THREE.Vector3()).x : TILE * (spears ? 0.9 : 0.52);
+    const standoff = to.clone().addScaledVector(direction, -clearance);
     // En passant kills a pawn on a different square than the one moved to.
     const victimSpot = victim.container.position.clone();
     const blow = victimSpot.clone().sub(standoff).setY(0);
@@ -1898,33 +1968,91 @@ export class SceneEngine {
     // put. Note this asks for the clip itself, not merely for a rig — a figure
     // whose strike failed to download must still visibly attack.
     const strike = attacker.hasClip("attack") ? attacker.playAttack() : null;
-    if (profile.swing > 0) {
+    // The Templar crown's judgment: a sword drops out of the sky and lands with the king's blow.
+    if (this.lineup?.[attacker.color] === "templars" && attacker.kind === "k") {
+      void fallingSword(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP),
+        attacker.color === "w", strike?.duration ? strike.impact : 0.45).catch(() => undefined);
+    }
+    // The monster bishop's hands turn to horn and spear the victim on the blow.
+    if (spears) {
+      const chest = new THREE.Vector3();
+      void handSpears(this.scene, this.tweens, this.effects, {
+        figure: attacker.visual,
+        target: () => victim.runtime.getWorldPosition(chest).setY(chest.y + 0.58),
+        impact: strike && strike.duration > 0 ? strike.impact : 0.31 + profile.heft * 0.14,
+        hooks: this.poseHooks,
+      }).catch(() => undefined);
+    }
+    // The monster queen's impalement: spikes burst out of the victim's tile, the spine landing on the blow.
+    if (this.lineup?.[attacker.color] === "monsters" && attacker.kind === "q") {
+      const contact = strike && strike.duration > 0 ? strike.impact : 0.31 + profile.heft * 0.14;
+      void floorSpikes(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP),
+        { pierceAt: contact, glow: armies.monsters.flame }).catch(() => undefined);
+    }
+
+    if (blade && strike?.duration) void bladeTrail(this.scene,this.tweens,blade,strike.impact,attacker.kind==="q");
+    // The assassin's dagger runs with venom as she draws back to strike.
+    const venomous = this.lineup?.[attacker.color] === "templars" && attacker.kind === "q";
+    if (venomous && blade && strike?.duration) void venomDrip(this.scene, this.tweens, this.effects, blade, strike.impact).catch(() => undefined);
+    if (profile.swing > 0 || blade) {
       // The weapon is heard coming round just before it arrives.
       const lead = strike && strike.duration > 0 ? Math.max(0, strike.impact - 0.18) : 0.05;
       audio.bladeWhoosh({
         pan: this.stereoPan(standoff),
-        volume: profile.swing,
+        volume: profile.swing || 0.56,
         weight: profile.heft,
         delay: lead,
       });
     }
-    if (strike && strike.duration > 0) await wait(strike.impact);
+    // Use the same clock as the mixer so a slow frame cannot move impact ahead of the blade.
+    if (strike && strike.duration > 0) {
+      if (blade) await this.tweens.to({duration:strike.impact,onUpdate:()=>{}});
+      else await wait(strike.impact);
+    }
     else await this.lunge(attacker, direction, profile.heft);
 
     const impact = victimSpot.clone().setY(0.55);
-    const power = profile.power;
+    const poison = this.lineup?.[attacker.color] === "templars" && attacker.kind === "q";
+    const power = poison ? 0.75 : profile.power;
     audio.play("capture", Math.min(1, 0.85 * power));
     // The board itself is capped: past a point the tiles stop reading as stone.
-    this.strikeImpact(strikeSquare, Math.min(1.5, power));
-    this.effects.spawnFlash(impact, Math.min(4.4, 2.2 * power), 0.24);
-    this.effects.spawnBurst(impact, 0xffc978, Math.round(settings.captureParticles * power), {
+    if (poison) this.board.impact(strikeSquare, 0x82ce34, 0.62);
+    else this.strikeImpact(strikeSquare, Math.min(1.5, power));
+    if (!poison) this.effects.spawnFlash(impact, Math.min(4.4, 2.2 * power), 0.24);
+    const army = this.lineup?.[attacker.color];
+    if (poison) {
+      if (!blade) void spawnSlash(this.scene,this.tweens,impact,{color:0xafff53,tilt:-0.68,size:0.91,life:0.32});
+      void poisonCut(this.scene,this.tweens,this.effects,impact);
+      toxicPool(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP));
+    } else if (army === "monsters" || army === "templars") {
+      const color = armies[army].flame;
+      // The monster pawn heaves the stone itself up and over.
+      if (army === "monsters" && attacker.kind === "p") flippedSlab(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP), blow);
+      if (army === "monsters" || (army === "templars" && attacker.kind === "r")) {
+        void spawnGroundWave(this.scene, this.tweens, victimSpot, {color, radius: 1.35, height: BOARD_TOP+.04, echo:true});
+      } else if (!blade) {
+        void spawnSlash(this.scene, this.tweens, impact, {color, tilt:.72, size:.75});
+      }
+    }
+    this.effects.spawnBurst(impact, poison ? 0x91d737 : army ? armies[army].flame : 0xffc978, Math.round(settings.captureParticles * power), {
       speed: 3.4 * (0.9 + power * 0.1),
       life: 0.75,
     });
     this.shake.add(Math.min(1, 0.55 * power));
+    // The Templar rook's left hook: the hammer comes round flat and the body
+    // is thrown off to the side the blow was travelling.
+    const hook = army === "templars" && attacker.kind === "r";
+    if (hook) {
+      blow.addScaledVector(new THREE.Vector3().crossVectors(blow, new THREE.Vector3(0, 1, 0)), 0.85).normalize();
+      this.effects.spawnFlash(impact, 3.4, 0.2);
+      this.effects.spawnBurst(impact.clone().addScaledVector(blow, 0.12), 0xffd59a, 30, {
+        speed: 4.6, life: 0.45, radius: 0.1, size: 0.07, gravity: 3,
+      });
+      this.shake.add(0.5);
+    }
 
     // Steel: the cut hangs in the air for a couple of frames after the blade.
-    if (profile.slash) {
+    if (profile.slash && !poison && !blade && !spears) {
       void spawnSlash(this.scene, this.tweens, impact, {
         color: profile.slash.color,
         size: profile.slash.size,
@@ -1972,12 +2100,15 @@ export class SceneEngine {
 
     // Hitstop: on a heavy blow the whole beat holds for a frame or two on
     // contact, which is what makes the hit feel like it connected with mass.
-    if (profile.hold > 0) await wait(profile.hold);
+    if (profile.hold > 0) await wait(profile.hold + (hook ? 0.09 : 0));
 
     if (!strike || strike.duration === 0) this.recover(attacker, direction, profile.heft);
 
     // The hall answers a beat later.
-    if (profile.aftershock > 0) void this.aftershock(strikeSquare, profile.aftershock);
+    if (!poison && profile.aftershock > 0) void this.aftershock(strikeSquare, profile.aftershock);
+
+    // Poisoned, the defender chokes and shudders before it drops.
+    if (poison) await venomThroes(this.tweens, this.effects, victim.container, victimSpot, this.spellLights.acquire(0x8ee62c, 1.6));
 
     // The defender goes down while the attacker finishes following through.
     const recovery = strike ? Math.min(0.45, Math.max(0, strike.duration - strike.impact)) : 0.18;
@@ -2055,13 +2186,34 @@ export class SceneEngine {
     });
   }
 
-  /**
-   * The caster's beat. Nothing about this fight is fought at arm's length: the
-   * sorceress and the mage stay on their own square, level the staff down the
-   * line, gather fire at the crystal and throw it. The target burns where it
-   * stands — and only once the body is gone does the caster walk the whole
-   * distance and take the square, footsteps and all.
-   */
+  private async plasmaBurst(attacker: PieceView, target: THREE.Vector3) {
+    const source = attacker.castOrigin();
+    const axis = target.clone().sub(source);
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.045, 0.045, axis.length(), 10),
+      new THREE.MeshBasicMaterial({ color: armies.robots.flame, transparent: true,
+        blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    beam.position.lerpVectors(source, target, 0.5);
+    beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis.normalize());
+    this.scene.add(beam);
+    audio.spellCast({pan: this.stereoPan(source), volume: 0.9});
+    try {
+      await this.tweens.to({
+        duration: 0.32, easing: Ease.linear,
+        onUpdate: t => {
+          const pulse = Math.sin(3 * Math.PI * t) ** 2;
+          beam.scale.set(0.4 + pulse, 1, 0.4 + pulse);
+          beam.material.opacity = 0.3 + 0.7 * pulse;
+        },
+      });
+    } finally {
+      this.scene.remove(beam);
+      beam.geometry.dispose();
+      beam.material.dispose();
+    }
+  }
+
   private async playSpellCinematic(
     attacker: PieceView,
     victim: PieceView,
@@ -2104,12 +2256,76 @@ export class SceneEngine {
     // skeleton — it leans back over the fire it is gathering.
     const byHand = !cast || cast.duration <= 0;
     if (byHand) void this.castWind(attacker, gather);
-    await this.gatherSpell(attacker, gather, spell.orb);
+    const army = this.lineup?.[attacker.color];
+    const enchanted = army === "wizards";
+    const archer = army === "templars" && attacker.kind === "b";
+    const spear = army === "templars" && attacker.kind === "n"
+      ? attacker.visual.getObjectByName("WarSpear") as THREE.Mesh | undefined : undefined;
+    if (spear) await wait(cast?.impact ?? 0.42);
+    else if (archer) await wait(gather);
+    // The kneeling king prays rather than gathers; the crimson rider fires without a purple orb.
+    else if (enchanted && (attacker.kind === "k" || attacker.kind === "n" || attacker.kind === "p")) await wait(cast?.duration ? cast.impact : gather);
+    else await this.gatherSpell(attacker, enchanted && cast?.duration ? cast.impact : gather, spell.orb);
     // ...and throws itself after the bolt as it leaves the staff.
     if (byHand) this.castRelease(attacker, blow);
 
     const impact = victimSpot.clone().setY(0.62);
-    if (spell.bolts > 1) {
+    const flower = enchanted && attacker.kind === "q";
+    const holy = enchanted && attacker.kind === "k";
+    const crimson = enchanted && attacker.kind === "n";
+    const stomp = enchanted && attacker.kind === "p";
+    const rocks = enchanted && attacker.kind === "r";
+    const activeBeat = this.beat;
+    const prime = async () => {
+      if (this.beat !== activeBeat || victim.isSlain) return false;
+      const duration=.47+.08*spell.blast;
+      audio.spellCharge({pan:this.stereoPan(impact),duration,volume:.38});
+      const ready = await windUpBlast(this.scene,this.tweens,impact,this.palette(attacker.color),spell.blast);
+      return ready && this.beat === activeBeat && !victim.isSlain;
+    };
+    if (spear) {
+      audio.bladeWhoosh({pan:this.stereoPan(from),volume:0.82,weight:0.58,delay:0});
+      await throwSpear(this.scene,this.tweens,spear,impact);
+      this.strikeImpact(strikeSquare,0.95);
+      audio.play("capture",0.88);
+      this.effects.spawnBurst(impact,0xffd997,12,{speed:1.75,life:0.29});
+    } else if (archer) {
+      audio.bladeWhoosh({ pan:this.stereoPan(from), volume:0.6, weight:0.2, delay:0 });
+      await flamingArrow(this.scene, this.tweens, this.effects, attacker.castOrigin(), impact);
+      this.strikeImpact(strikeSquare,0.84);
+      audio.play("capture",0.67);
+      this.effects.spawnFlash(impact,1.4,0.17);
+      this.effects.spawnBurst(impact,0xff7614,22,{speed:2.2,life:0.44,radius:0.15});
+      this.effects.spawnSmoke(impact,{count:4,scale:0.28,rise:0.6,life:0.6,color:0x793813});
+    } else if (holy) {
+      audio.spellCast({ pan: this.stereoPan(impact), volume: 0.7 });
+      await holyLight(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP));
+    } else if (rocks) {
+      audio.spellCast({ pan: this.stereoPan(impact), volume: 0.8 });
+      await rockfall(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP + 0.45), blow);
+      audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.75 });
+    } else if (stomp) {
+      // The staff comes down on the stone, and the fire leaves its head.
+      const butt = attacker.castOrigin().setY(BOARD_TOP + 0.02);
+      audio.groundSlam({ pan: this.stereoPan(butt), volume: 0.55 });
+      void spawnGroundWave(this.scene, this.tweens, butt, { color: 0xffa043, radius: 0.9, height: BOARD_TOP + 0.03 });
+      this.effects.spawnSmoke(butt, { count: 5, radius: 0.18, scale: 0.3, growth: 2.4, life: 0.8, speed: 1.2, rise: 0.12, color: 0x9c8f7d, opacity: 0.45 });
+      this.effects.spawnBurst(butt.clone().setY(BOARD_TOP + 0.08), 0xffb35a, 14, { speed: 1.8, life: 0.4, radius: 0.08, gravity: 3 });
+      this.shake.add(0.25);
+      audio.spellCast({ pan: this.stereoPan(from), volume: 0.8 });
+      await this.throwFireball(attacker, impact, { size: 0.5, look: SPELL_LOOK.b });
+    } else if (crimson) {
+      audio.spellCast({ pan: this.stereoPan(from), volume: 0.85 });
+      await crimsonBeam(this.scene, this.tweens, this.effects, attacker.castOrigin(), impact);
+    } else if (enchanted && attacker.kind === "b") {
+      audio.spellCast({ pan: this.stereoPan(impact), volume: 0.9 });
+      await meteorShower(this.scene, this.tweens, this.effects, impact, blow);
+    } else if (flower) {
+      audio.spellCast({ pan: this.stereoPan(impact), volume: 0.8 });
+      if (!await bloom(this.scene, this.tweens, this.effects, impact, attacker.color === "w",prime)) return;
+    } else if (army === "robots") {
+      await this.plasmaBurst(attacker, impact);
+    } else if (spell.bolts > 1) {
       // A volley: leaders go first and break on the body, the killing bolt lands
       // behind them and is the one that takes the square.
       const leaders: Promise<void>[] = [];
@@ -2122,7 +2338,29 @@ export class SceneEngine {
     } else {
       await this.throwFireball(attacker, impact);
     }
-    this.spellBurst(attacker.color, impact, strikeSquare, spell.blast, spell.ring);
+    if (rocks) {
+      if (this.beat !== activeBeat || victim.isSlain) return;
+      this.strikeImpact(strikeSquare, 1.3);
+      audio.play("capture", 0.85);
+      void spawnGroundWave(this.scene, this.tweens, victimSpot, { color: 0xb8a58a, radius: 1.6, height: BOARD_TOP + 0.03 });
+      this.shake.add(0.6);
+    } else if (stomp) {
+      if (this.beat !== activeBeat || victim.isSlain) return;
+      this.strikeImpact(strikeSquare, 1);
+      audio.play("capture", 0.8);
+      this.effects.spawnFlash(impact, 2.8, 0.24);
+      this.effects.spawnBurst(impact, 0xff7a24, 30, { speed: 3, life: 0.55, radius: 0.15, size: 0.08 });
+      this.effects.spawnSmoke(impact, { count: 6, scale: 0.3, growth: 2, life: 1, rise: 0.6, radius: 0.2, color: 0x5a3622, opacity: 0.55 });
+      this.shake.add(0.35);
+    } else if (holy || crimson) {
+      if (this.beat !== activeBeat || victim.isSlain) return;
+      this.strikeImpact(strikeSquare, holy ? 1.2 : 0.9);
+      audio.play("capture", holy ? 0.85 : 0.75);
+      this.shake.add(holy ? 0.5 : 0.3);
+    } else if (!archer && !spear) {
+      if (!flower && !await prime()) return;
+      this.spellBurst(attacker.color,impact,strikeSquare,spell.blast,spell.ring || 1.45);
+    }
 
     // Dead before the caster has taken a single step.
     await this.slay(victim, blow);
@@ -2182,8 +2420,8 @@ export class SceneEngine {
    * it stays in the crystal however the casting arm swings.
    */
   private async gatherSpell(attacker: PieceView, duration: number, size: number): Promise<void> {
-    const settings = QUALITY_SETTINGS[this.preset];
-    const look = SPELL_LOOK[attacker.color];
+
+    const look = this.palette(attacker.color);
     const orb = new SpellOrb(look, size, this.spellLights.acquire(look.light, 4.6));
     orb.group.position.copy(attacker.castOrigin());
     this.scene.add(orb.group);
@@ -2191,8 +2429,7 @@ export class SceneEngine {
     audio.spellCharge({ pan: this.stereoPan(orb.group.position), duration, volume: size * 2 });
     attacker.flareAura(Math.min(1.2, size * 1.4));
 
-    const motes = Math.max(3, Math.round(settings.captureParticles * 0.14 * (size * 2.4)));
-    let nextMote = 0.14;
+    const sparks = new SpellSparks(this.scene, look);
     try {
       await this.tweens.to({
         duration,
@@ -2200,26 +2437,13 @@ export class SceneEngine {
         onUpdate: (t) => {
           const at = attacker.castOrigin();
           orb.group.position.copy(at);
-          // Slow to catch, then it runs away with itself.
-          orb.setIntensity(t * t * 1.15);
+          sparks.update(at,t,true,size*2);
+          orb.setIntensity(0.12 + 1.06*THREE.MathUtils.smoothstep(t,0,0.88));
           orb.animate(this.elapsed);
-          if (t >= nextMote) {
-            nextMote += 0.16;
-            // Motes falling inward: thrown out wide, dragged back by the pull.
-            this.effects.spawnBurst(at, look.ember, motes, {
-              speed: 0.55,
-              life: 0.45,
-              gravity: -1.1,
-              radius: 0.36,
-              size: 0.075,
-              growth: 0.28,
-              drag: 2.6,
-              rise: 0.2,
-            });
-          }
         },
       });
     } finally {
+      sparks.dispose();
       orb.dispose();
     }
   }
@@ -2236,11 +2460,11 @@ export class SceneEngine {
   private async throwFireball(
     attacker: PieceView,
     target: THREE.Vector3,
-    options: { size?: number; delay?: number; leader?: boolean } = {},
+    options: { size?: number; delay?: number; leader?: boolean; look?: ReturnType<SceneEngine["palette"]> } = {},
   ): Promise<void> {
     if (options.delay && options.delay > 0) await wait(options.delay);
     const settings = QUALITY_SETTINGS[this.preset];
-    const look = SPELL_LOOK[attacker.color];
+    const look = options.look ?? this.palette(attacker.color);
     const start = attacker.castOrigin();
     const size = options.size ?? 0.52;
     const leader = options.leader === true;
@@ -2336,12 +2560,12 @@ export class SceneEngine {
    */
   private spellBurst(color: Faction, at: THREE.Vector3, square: SquareId, scale = 1, ring = 0): void {
     const settings = QUALITY_SETTINGS[this.preset];
-    const look = SPELL_LOOK[color];
+    const look = this.palette(color);
 
     audio.spellImpact({ pan: this.stereoPan(at), volume: Math.min(1.4, scale) });
     audio.play("capture", Math.min(1, 0.5 * scale));
     this.strikeImpact(square, Math.min(1.5, 1.1 * scale));
-    this.effects.spawnFlash(at, Math.min(6, 3.4 * scale), 0.3);
+    this.effects.spawnFlash(at, Math.min(4.6, 3.4 * scale), 0.19);
     this.effects.spawnBurst(at, look.core, Math.round(settings.captureParticles * scale), {
       speed: 4.4 * (0.9 + scale * 0.1),
       life: 0.55,
@@ -2369,17 +2593,17 @@ export class SceneEngine {
       color: 0x7d7062,
       opacity: 0.55,
     });
-    this.shake.add(Math.min(1, 0.6 * scale));
+    this.shake.add(Math.min(0.84, 0.62 * scale));
 
     if (ring > 0) {
       // Fire thrown out flat across the square, and the floor answering it.
-      audio.groundSlam({ pan: this.stereoPan(at), volume: 0.5 });
+      audio.groundSlam({ pan: this.stereoPan(at), volume: scale>1 ? 0.5 : 0.28 });
       void spawnGroundWave(this.scene, this.tweens, at, {
         color: look.flame,
         radius: ring,
         height: BOARD_TOP + 0.03,
-        life: 0.62,
-        echo: true,
+        life: scale>1 ? 0.62 : 0.39,
+        echo: scale>1,
       });
       this.effects.spawnBurst(at.clone().setY(BOARD_TOP + 0.12), look.ember, Math.round(settings.captureParticles * 0.5), {
         speed: 3.6,
@@ -2459,6 +2683,7 @@ export class SceneEngine {
   private async slay(victim: PieceView, blow: THREE.Vector3): Promise<void> {
     const settings = QUALITY_SETTINGS[this.preset];
     victim.takeHit();
+    this.blood.hit(victim.container.position.clone().setY(BOARD_TOP), blow);
     audio.bodyFall(0.8);
 
     const chest = victim.container.position.clone().setY(0.5);
@@ -2900,20 +3125,50 @@ export class SceneEngine {
       this.controls.minDistance = 11 * next;
       this.controls.maxDistance = 34 * next;
     } else {
-      this.controls.minDistance = 4.5 * next;
+      this.controls.minDistance = CLOSE_VIEW_DISTANCE * next;
       this.controls.maxDistance = 17 * next;
     }
   }
 
   /** An authored shot, pushed back far enough to frame on the live aspect. */
   private framedShot(shot: CameraShot): CameraShot {
-    const scale = this.frameScale();
+    // Leave room for the near corner pieces in portrait without limiting manual zoom.
+    const margin = this.tactical ? 0 : 0.16 * THREE.MathUtils.clamp((1 - this.camera.aspect) / 0.4, 0, 1);
+    const scale = this.frameScale() * (1 + margin);
     if (scale <= 1.0001) return shot;
     const position = shot.position.clone().sub(shot.target).multiplyScalar(scale).add(shot.target);
     return { position, target: shot.target };
   }
 
+  /** Restore framing without changing game state, tactical mode or selected piece. */
+  resetView(side: "white" | "black"): void {
+    // Cancel only outstanding camera writes, never game animation tweens.
+    this.viewRevision++;
+    this.orbiting = false;
+    this.cameraFlipped = false;
+    this.callbacks.onCameraFlipped?.(false);
+    this.lastManualCameraAt = this.elapsed;
+    this.controls.autoRotate = false;
+    // Flush residual drag inertia before placing the camera.
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = true;
+    this.baseFov = this.tactical ? TACTICAL_FOV : DEFAULT_FOV;
+    this.camera.zoom = 1;
+    this.applyFraming();
+    const home = CAMERA_SHOTS[side];
+    if (this.tactical) this.tacticalReturn = home;
+    const shot = this.framedShot(this.tactical ? TACTICAL_SHOT : home);
+    this.camera.position.copy(shot.position);
+    if (this.tactical && side === "black") this.camera.position.z *= -1;
+    this.controls.target.copy(shot.target);
+    this.controls.enabled = this.interactive;
+    this.controls.update();
+    if (this.tactical) this.alignTokens();
+  }
+
   async moveCameraTo(shot: CameraShot, duration = 1.1): Promise<void> {
+    const revision = this.viewRevision;
     const fromPosition = this.camera.position.clone();
     const fromTarget = this.controls.target.clone();
     const framed = this.framedShot(shot);
@@ -2922,11 +3177,12 @@ export class SceneEngine {
       duration,
       easing: Ease.inOutCubic,
       onUpdate: (t) => {
+        if (revision !== this.viewRevision) return;
         this.camera.position.lerpVectors(fromPosition, framed.position, t);
         this.controls.target.lerpVectors(fromTarget, framed.target, t);
       },
     });
-    this.controls.enabled = this.interactive;
+    if (revision === this.viewRevision) this.controls.enabled = this.interactive;
   }
 
   setCameraPreset(preset: CameraPreset): void {
@@ -2954,6 +3210,8 @@ export class SceneEngine {
   setTacticalView(active: boolean, exitShot?: CameraShot): void {
     if (this.tactical === active) return;
     this.tactical = active;
+    this.blood.group.visible = !active;
+    this.controls.zoomToCursor = !active;
     this.callbacks.onTacticalView?.(active);
 
     if (active) {
@@ -2983,7 +3241,7 @@ export class SceneEngine {
     for (const piece of this.allPieces()) piece.setFlat(false);
 
     this.controls.enableRotate = true;
-    this.controls.minDistance = 4.5;
+    this.controls.minDistance = CLOSE_VIEW_DISTANCE;
     this.controls.maxDistance = 17;
     const shot = exitShot ?? this.tacticalReturn ?? CAMERA_SHOTS.white;
     this.tacticalReturn = null;
@@ -2992,6 +3250,7 @@ export class SceneEngine {
 
   /** Camera move that also eases the lens between the 3D and map framings. */
   private async flyTo(shot: CameraShot, fov: number): Promise<void> {
+    const revision = this.viewRevision;
     const fromPosition = this.camera.position.clone();
     const fromTarget = this.controls.target.clone();
     const fromFov = this.camera.fov;
@@ -3003,12 +3262,14 @@ export class SceneEngine {
       duration: 0.95,
       easing: Ease.inOutCubic,
       onUpdate: (t) => {
+        if (revision !== this.viewRevision) return;
         this.camera.position.lerpVectors(fromPosition, framed.position, t);
         this.controls.target.lerpVectors(fromTarget, framed.target, t);
         this.camera.fov = fromFov + (targetFov - fromFov) * t;
         this.camera.updateProjectionMatrix();
       },
     });
+    if (revision !== this.viewRevision) return;
     this.camera.fov = targetFov;
     this.camera.updateProjectionMatrix();
     this.applyFraming();
@@ -3066,6 +3327,7 @@ export class SceneEngine {
    */
   private async orbitBy(deltaTheta: number, duration: number): Promise<void> {
     if (this.orbiting) return;
+    const revision = this.viewRevision;
     this.orbiting = true;
     const target = this.controls.target.clone();
     const spherical = new THREE.Spherical().setFromVector3(this.camera.position.clone().sub(target));
@@ -3077,14 +3339,17 @@ export class SceneEngine {
         duration,
         easing: Ease.inOutCubic,
         onUpdate: (t) => {
+          if (revision !== this.viewRevision) return;
           spherical.theta = startTheta + deltaTheta * t;
           this.camera.position.copy(target.clone().add(new THREE.Vector3().setFromSpherical(spherical)));
           this.camera.lookAt(target);
         },
       });
     } finally {
-      this.orbiting = false;
-      this.controls.enabled = wasEnabled && this.interactive;
+      if (revision === this.viewRevision) {
+        this.orbiting = false;
+        this.controls.enabled = wasEnabled && this.interactive;
+      }
     }
   }
 
@@ -3248,7 +3513,11 @@ export class SceneEngine {
     this.controls.addEventListener("start", this.onManualCamera);
     this.controls.addEventListener("change", this.onManualCameraChange);
     this.canvas.addEventListener("pointermove", this.onPointerMove);
-    this.canvas.addEventListener("pointerdown", this.onPointerDown);
+    this.canvas.addEventListener("pointerdown", this.onPointerDown, true);
+    this.canvas.addEventListener("lostpointercapture", this.onCaptureLost);
+    window.addEventListener("pointercancel", this.onPointerCancel);
+    window.addEventListener("blur", this.cancelPointer);
+    window.addEventListener("keydown", this.onDragKey);
     window.addEventListener("pointerup", this.onPointerUp);
     window.addEventListener("resize", this.handleResize);
     this.canvas.addEventListener("webglcontextlost", this.onContextLost);
@@ -3274,6 +3543,21 @@ export class SceneEngine {
    * whichever of collider/tile the ray reaches first wins.
    */
   private pickTarget(exclude?: PieceView | null): { square: SquareId | null; piece: PieceView | null } {
+    // A highlighted tile can sit behind the head of the selected pawn.
+    // The destination wins even when a figure's collider is closer.
+    const target = this.squareUnderRay();
+    if (target && this.legalTargets.has(target)) {
+      return { square: target, piece: this.pieces.get(target) ?? null };
+    }
+    // The foot of an occupied square is always selectable, even when a
+    // taller model one rank closer overlaps it in perspective.
+    if (target) {
+      const occupant = this.pieces.get(target);
+      const point = this.raycaster.ray.intersectPlane(this.boardPlane, new THREE.Vector3());
+      if (occupant && occupant !== exclude && point && point.distanceToSquared(squareToWorld(target)) < 0.09) {
+        return { square: target, piece: occupant };
+      }
+    }
     const colliders: THREE.Mesh[] = [];
     for (const piece of this.pieces.values()) {
       if (piece === exclude) continue;
@@ -3316,6 +3600,24 @@ export class SceneEngine {
       return;
     }
 
+    const down = this.pointerDownAt;
+    if (down?.held && event.pointerId === down.id) {
+      if (!down.dragging && Math.hypot(event.clientX - down.x, event.clientY - down.y) >= 6) {
+        down.dragging = true;
+        this.selectWithTap(down.held.square, down.held.piece);
+      }
+      if (down.dragging) {
+        const point = new THREE.Vector3();
+        if (this.raycaster.ray.intersectPlane(this.boardPlane, point)) {
+          down.held.piece.container.position.copy(point);
+        }
+        const target = this.pickTarget(down.held.piece).square;
+        this.board.setHover(target && this.legalTargets.has(target) ? target : null);
+        this.canvas.style.cursor = "grabbing";
+      }
+      return;
+    }
+
     const { square: hoveredSquare, piece } = this.pickTarget();
     const snapshot = this.controller.getSnapshot();
     const canTouch =
@@ -3339,7 +3641,7 @@ export class SceneEngine {
   };
 
   private onPointerDown = (event: PointerEvent): void => {
-    if (!this.interactive || event.button !== 0) return;
+    if (!this.interactive || event.button !== 0 || !event.isPrimary || this.pointerDownAt) return;
     this.updatePointer(event);
 
     if (this.promotionGroup) {
@@ -3364,21 +3666,75 @@ export class SceneEngine {
       return;
     }
 
-    // Only the press position is recorded here — the board is played entirely
-    // by tapping (pick a figure, then tap its destination), so acting on release
-    // lets a press that turns into a camera orbit be discarded.
-    const { square } = this.pickTarget();
-    this.pointerDownAt = { x: event.clientX, y: event.clientY, square };
+    // Only a press on the figure starts a drag. Reserve precise geometry
+    // picking for pointer-down, since the broad hover targets include tile space.
+    let held: { square: SquareId; piece: PieceView } | undefined;
+    if (this.controller.isHumanTurn()) {
+      const turn = this.controller.getSnapshot().turn;
+      const hits = [];
+      for (const [square, piece] of this.pieces) {
+        if (!this.tactical && !this.raycaster.intersectObjects(piece.hitMeshes, false).length) continue;
+        const hit = this.tactical
+          ? this.raycaster.intersectObjects(piece.hitMeshes, false)[0]
+          : this.raycaster.intersectObject(piece.visual, true)[0];
+        if (hit) hits.push({ distance: hit.distance, square, piece });
+      }
+      const front = hits.sort((a, b) => a.distance - b.distance)[0];
+      if (front && front.piece.color === turn) held = front;
+    }
+    this.pointerDownAt = { id: event.pointerId, x: event.clientX, y: event.clientY, held, dragging: false };
+    if (held) {
+      // Receive this press before OrbitControls. Empty-board drags still orbit.
+      event.stopImmediatePropagation();
+      this.canvas.setPointerCapture(event.pointerId);
+    }
+  };
+
+  private cancelPointer = (): void => {
+    const down = this.pointerDownAt;
+    this.pointerDownAt = null;
+    if (!down?.held) return;
+    if (down.dragging) {
+      down.held.piece.container.position.copy(squareToWorld(down.held.square));
+      this.board.setHover(null);
+      this.canvas.style.cursor = "default";
+    }
+    if (this.canvas.hasPointerCapture(down.id)) this.canvas.releasePointerCapture(down.id);
+  };
+
+  private onPointerCancel = (event: PointerEvent): void => {
+    if (this.pointerDownAt?.id === event.pointerId) this.cancelPointer();
+  };
+
+  private onCaptureLost = (event: PointerEvent): void => {
+    if (this.pointerDownAt?.held) this.onPointerCancel(event);
+  };
+
+  private onDragKey = (event: KeyboardEvent): void => {
+    if (event.key === "Escape" && this.pointerDownAt?.held) {
+      this.cancelPointer();
+      this.clearSelection();
+    }
   };
 
   private onPointerUp = (event: PointerEvent): void => {
-    if (!this.interactive) return;
     const down = this.pointerDownAt;
-    this.pointerDownAt = null;
-    if (!down) return;
+    if (!down || event.pointerId !== down.id) return;
+    this.cancelPointer();
+    if (!this.interactive) return;
 
-    // A press that travelled was the camera being swung around, not a tap on a
-    // square, so it must never move a figure or change the selection.
+    if (down.dragging && down.held) {
+      this.updatePointer(event);
+      const { piece, square: from } = down.held;
+      const to = this.pickTarget(piece).square;
+      if (this.selected === from && this.pieces.get(from) === piece &&
+          this.controller.isHumanTurn() && to && this.legalTargets.has(to)) {
+        void this.commitMove(from, to, piece);
+      } else {
+        this.clearSelection();
+      }
+      return;
+    }
     if (Math.hypot(event.clientX - down.x, event.clientY - down.y) > 8) return;
 
     this.updatePointer(event);
@@ -3424,7 +3780,7 @@ export class SceneEngine {
     });
   }
 
-  private async commitMove(from: SquareId, to: SquareId): Promise<void> {
+  private async commitMove(from: SquareId, to: SquareId, dropped: PieceView | null = null): Promise<void> {
     let promotion: PieceKind | undefined;
     if (this.controller.isPromotion(from, to)) {
       const color = this.controller.getSnapshot().turn;
@@ -3440,8 +3796,13 @@ export class SceneEngine {
       if (!sent) void this.rejectMove(from);
       return;
     }
-    const ok = await this.controller.tryMove(from, to, promotion);
-    if (!ok) void this.rejectMove(from);
+    this.droppedPiece = dropped;
+    try {
+      const ok = await this.controller.tryMove(from, to, promotion);
+      if (!ok) void this.rejectMove(from);
+    } finally {
+      this.droppedPiece = null;
+    }
   }
 
   private select(square: SquareId): void {
@@ -3594,14 +3955,20 @@ export class SceneEngine {
    * While pinned, sampleFps never steps the preset down: the player said so.
    */
   setUserQualityPin(pinned: boolean): void {
+    if (this.userQualityPin === pinned) return;
     this.userQualityPin = pinned;
+    this.lastQualityStepAt = performance.now();
+    if (this.resolutionScale !== 1) {
+      this.resolutionScale = 1;
+      this.handleResize();
+    }
   }
 
   setQuality(preset: QualityPreset): void {
     if (preset === this.preset) return;
     this.preset = preset;
+    this.resolutionScale = 1;
     const settings = QUALITY_SETTINGS[preset];
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, settings.maxPixelRatio));
     this.renderer.shadowMap.enabled = settings.shadows;
     this.hall.applyQuality(preset);
     this.battlefield.applyQuality(preset);
@@ -3617,6 +3984,7 @@ export class SceneEngine {
 
   /** Rebuilds every figure from the chess core (used after undo). */
   resync(): void {
+    this.blood.clear();
     this.rebuildPieces();
     const snapshot = this.controller.getSnapshot();
     if (snapshot.lastMove) {
@@ -3676,6 +4044,7 @@ export class SceneEngine {
   }
 
   setInteractive(interactive: boolean): void {
+    if (!interactive) this.cancelPointer();
     this.interactive = interactive;
     this.controls.enabled = interactive && !this.introPlaying && !this.attract;
     if (!interactive) {
@@ -3694,7 +4063,8 @@ export class SceneEngine {
     // Portrait viewports lose horizontal coverage against the authored shots;
     // recover it here so every file stays reachable after a rotation.
     this.applyFraming();
-    this.renderer.setSize(width, height, false);
+    const ratio = boardRatio(width, height, window.devicePixelRatio, this.preset, this.resolutionScale);
+    this.renderer.setDrawingBufferSize(width, height, ratio);
     this.postfx.setSize(width, height);
   };
 
@@ -3783,10 +4153,10 @@ export class SceneEngine {
       // on that frame. Force every shadow map to refresh across the warm so
       // the DEPTH_PACKING / PERSPECTIVE_CAMERA permutations are compiled here
       // rather than the first time a light's shadow updates during play.
-      const shadowLights: THREE.Light[] = [];
+      type ShadowLight = THREE.DirectionalLight | THREE.PointLight | THREE.SpotLight;
+      const shadowLights: ShadowLight[] = [];
       this.scene.traverse((node) => {
-        const light = node as THREE.Light;
-        if (light.isLight && light.shadow) shadowLights.push(light);
+        if (node instanceof THREE.DirectionalLight || node instanceof THREE.PointLight || node instanceof THREE.SpotLight) shadowLights.push(node);
       });
       const autoUpdateWas = this.renderer.shadowMap.autoUpdate;
       this.renderer.shadowMap.autoUpdate = true;
@@ -3850,8 +4220,13 @@ export class SceneEngine {
     this.controller.setAnimator(null);
     this.controls.removeEventListener("start", this.onManualCamera);
     this.controls.removeEventListener("change", this.onManualCameraChange);
+    this.cancelPointer();
     this.canvas.removeEventListener("pointermove", this.onPointerMove);
-    this.canvas.removeEventListener("pointerdown", this.onPointerDown);
+    this.canvas.removeEventListener("pointerdown", this.onPointerDown, true);
+    this.canvas.removeEventListener("lostpointercapture", this.onCaptureLost);
+    window.removeEventListener("pointercancel", this.onPointerCancel);
+    window.removeEventListener("blur", this.cancelPointer);
+    window.removeEventListener("keydown", this.onDragKey);
     window.removeEventListener("pointerup", this.onPointerUp);
     window.removeEventListener("resize", this.handleResize);
     this.canvas.removeEventListener("webglcontextlost", this.onContextLost);
@@ -3861,6 +4236,7 @@ export class SceneEngine {
     for (const piece of this.captured) piece.dispose();
     this.pieces.clear();
     this.captured = [];
+    this.blood.dispose();
     this.effects.dispose();
     this.spellLights.dispose();
     disposeStrikeAssets();

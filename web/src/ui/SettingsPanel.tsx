@@ -32,8 +32,8 @@ interface SettingsPanelProps {
 }
 
 const PRESETS: { key: QualityPreset; label: string; note: string }[] = [
-  { key: "low", label: "Low", note: "No post-processing, no shadows — runs anywhere" },
-  { key: "medium", label: "Medium", note: "Bloom, shadows, light shafts, some dust" },
+  { key: "low", label: "Low", note: "Fast rendering with contact shadows and animated moves" },
+  { key: "medium", label: "Medium", note: "1K shadows, light shafts and dust" },
   { key: "high", label: "High", note: "Adds depth of field, grade, 2K shadows" },
   { key: "ultra", label: "Ultra", note: "Ambient occlusion, 4K shadows, dense particles" },
 ];
@@ -144,7 +144,7 @@ export function SettingsPanel({
           </p>
         ) : (
           <p className="mt-1 text-[0.68rem] text-[#7d6f57]">
-            Below 58 FPS the game steps the preset down on its own. Picking a
+            Auto reduces effects first and can lower resolution by up to 10% on Low. Picking a
             preset yourself turns that off.
           </p>
         )}

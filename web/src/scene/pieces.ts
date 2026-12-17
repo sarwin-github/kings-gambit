@@ -1,3 +1,32 @@
+import { MeshoptSimplifier } from "meshoptimizer/simplifier";
+
+let canReduce = false;
+if (MeshoptSimplifier.supported) MeshoptSimplifier.ready.then(() => { canReduce = true; });
+const boardMeshes = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+
+// Keep original skin weights, UVs and normals. Only the triangle list changes.
+function boardMesh(source: THREE.BufferGeometry) {
+  const cached = boardMeshes.get(source);
+  if (cached) return cached;
+  const index = source.index;
+  const pos = source.getAttribute("position");
+  if (!index || index.count < 3000 || source.groups.length || !(pos.array instanceof Float32Array)) return source;
+  // Portraits and garments store XYZ, normals and UVs in an eight-float record.
+  const stride = pos instanceof THREE.InterleavedBufferAttribute ? pos.data.stride : pos.itemSize;
+  if (pos instanceof THREE.InterleavedBufferAttribute && pos.offset !== 0) return source;
+  const [indices] = MeshoptSimplifier.simplify(
+    new Uint32Array(index.array), pos.array, stride, 3 * Math.floor(index.count * 0.09), stride > 3 ? 0.0015 : 0.003,
+  );
+  const reduced = new THREE.BufferGeometry();
+  for (const [key, attr] of Object.entries(source.attributes)) reduced.setAttribute(key, attr);
+  reduced.setIndex(new THREE.BufferAttribute(pos.count < 65535 ? new Uint16Array(indices) : indices, 1));
+  boardMeshes.set(source, reduced);
+  source.addEventListener("dispose", () => { reduced.dispose(); boardMeshes.delete(source); });
+  return reduced;
+}
+
+import { figure } from "./armyFigures";
+import type { Lineup } from "../core/armies";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
@@ -30,13 +59,15 @@ import { attachWeapons, type AttachedArms } from "./weapons";
 
 /** Rendered height (world units, 1 unit = 1 board square) per piece kind. */
 export const PIECE_HEIGHT: Record<PieceKind, number> = {
-  p: 0.7,
+  p: 0.84,
   n: 0.86,
   b: 0.88,
   r: 0.84,
   q: 1.0,
   k: 1.12,
 };
+
+const FANTASY_SCALE = 1.2;
 
 export const FACTION_ACCENT: Record<Faction, number> = {
   w: 0x6ea8ff,
@@ -276,7 +307,9 @@ export class PieceView {
   readonly color: Faction;
 
   private materials: THREE.MeshStandardMaterial[] = [];
-  private baseEmissive = 0.05;
+  // No resting glow: a constant blue (white side) or red (black side) self-light
+  // tinted shadowed cloth and skin. Hover, selection and hits still glow.
+  private baseEmissive = 0;
   private glow: THREE.Mesh;
   private shadow: THREE.Mesh | null = null;
   private phase = Math.random() * Math.PI * 2;
@@ -300,8 +333,20 @@ export class PieceView {
 
   private arms: AttachedArms | null = null;
   private readonly majestic: boolean;
+  private readonly displayedHeight: number;
 
   /** Every mesh of the sculpt and its arms — shadows are pulled while burning. */
+  private originals: THREE.BufferGeometry[] = [];
+  private reduced = false;
+  setBoardDetail(enabled: boolean) {
+    if (!canReduce || enabled === this.reduced) return;
+    this.reduced = enabled;
+    this.meshes.forEach((mesh, i) => {
+      const source = this.originals[i];
+      if (!source) return;
+      mesh.geometry = enabled ? boardMesh(source) : source;
+    });
+  }
   private meshes: THREE.Mesh[] = [];
   /** 0 solid → 1 fully scattered. Drives the burn-away shader. */
   private dissolveAmount = 0;
@@ -357,6 +402,8 @@ export class PieceView {
     ownLivery = false,
   ) {
     this.kind = kind;
+    const size = model.userData.integratedEquipment ? FANTASY_SCALE : 1;
+    this.displayedHeight = PIECE_HEIGHT[kind] * size * (model.userData.heightScale ?? 1);
     this.color = color;
     this.majestic = ROYAL_KINDS.includes(kind);
 
@@ -367,7 +414,8 @@ export class PieceView {
     this.container.userData.piece = this;
 
     this.collider = new THREE.Mesh(sharedColliderGeometry(kind), sharedColliderMaterial());
-    this.collider.position.y = PIECE_HEIGHT[kind] * 0.55;
+    this.collider.scale.setScalar(size);
+    this.collider.position.y = this.displayedHeight * 0.46;
     this.collider.castShadow = false;
     this.collider.receiveShadow = false;
     this.collider.userData.piece = this;
@@ -386,7 +434,8 @@ export class PieceView {
     model.traverse((node) => {
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh) return;
-      mesh.castShadow = true;
+      // Glows (anatomy/handProps) opt out of casting a solid shadow.
+      mesh.castShadow = !mesh.userData.noShadow;
       mesh.receiveShadow = true;
       mesh.userData.piece = this;
       const source = mesh.material as THREE.MeshStandardMaterial;
@@ -396,6 +445,7 @@ export class PieceView {
       mesh.material = material;
       this.materials.push(material);
       this.meshes.push(mesh);
+      this.originals.push(mesh.geometry);
     });
 
     const accent = FACTION_ACCENT[color];
@@ -415,25 +465,26 @@ export class PieceView {
 
     if (options.contactShadows) {
       const shadowMaterial = new THREE.MeshBasicMaterial({
-        map: sharedShadowTexture(),
+        map: model.userData.bootContacts ? bootShadow(model) : sharedShadowTexture(),
         color: 0x000000,
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.89,
         depthWrite: false,
       });
       this.shadow = new THREE.Mesh(sharedDiscGeometry(), shadowMaterial);
       this.shadow.rotation.x = -Math.PI / 2;
       this.shadow.position.y = 0.006;
-      this.shadow.scale.setScalar(0.85);
+      if (!model.userData.bootContacts) this.shadow.scale.setScalar(0.74 + (PIECE_HEIGHT[kind] - 0.7) * 0.62);
       this.shadow.renderOrder = 1;
       this.container.add(this.shadow);
+      if (model.userData.bootContacts) this.shadow.userData.followsFacing = true;
     }
 
     this.badgeWanted = options.rankBadge !== false;
     this.buildBadge();
 
     this.setupAnimations(model, clips, options.idleAnimation !== false);
-    this.equipArms(model, unit, baseY);
+    if (!model.userData.integratedEquipment) this.equipArms(model, unit, baseY);
   }
 
   /** Crest sprite, parked just above the figure's crown. */
@@ -446,13 +497,15 @@ export class PieceView {
       depthTest: false,
       depthWrite: false,
       opacity: 0,
-      sizeAttenuation: true,
+      sizeAttenuation: false,
+      toneMapped: false,
+      fog: false,
     });
     const badge = new THREE.Sprite(material);
     // Named so graph queries (legibility probe, QA tooling) can find it.
     badge.name = `badge_${this.color}_${this.kind}`;
     badge.scale.setScalar(BADGE_SCALE[this.kind]);
-    badge.position.y = PIECE_HEIGHT[this.kind] + BADGE_LIFT;
+    badge.position.y = this.displayedHeight + BADGE_LIFT;
     badge.renderOrder = 40;
     badge.visible = this.badgeWanted;
     badge.frustumCulled = false;
@@ -540,21 +593,20 @@ export class PieceView {
     material.opacity = this.tokenFade * this.fade * (1 - this.dissolveAmount);
   }
 
-  private updateBadge(delta: number, elapsed: number, alarmPulse: number): void {
+  private updateBadge(delta: number, alarmPulse: number): void {
     const badge = this.badge;
     if (!badge) return;
     const visible = this.badgeWanted && !this.slain && !this.flat;
     badge.visible = visible;
     if (!visible) return;
 
-    const target = this.selected ? 1 : this.hovered ? 0.95 : 0.72;
+    const target = 1;
     this.badgeOpacity += (target - this.badgeOpacity) * Math.min(1, delta * 6);
     const material = badge.material as THREE.SpriteMaterial;
     material.opacity = this.badgeOpacity * this.fade;
 
-    const bob = Math.sin(elapsed * 1.5 + this.phase) * 0.022;
     badge.position.y =
-      PIECE_HEIGHT[this.kind] + BADGE_LIFT + bob + (this.selected ? 0.05 : 0);
+      this.displayedHeight + BADGE_LIFT + (this.selected ? 0.05 : 0);
     const pop = 1 + (this.selected ? 0.16 : this.hovered ? 0.08 : 0) + alarmPulse * 0.22;
     badge.scale.setScalar(BADGE_SCALE[this.kind] * pop);
   }
@@ -573,6 +625,8 @@ export class PieceView {
       // ground-up sweep — their local space is not the figure's.
       for (const material of arms.materials) installDissolve(material, this.dissolveUniforms, 0);
       this.meshes.push(...arms.meshes);
+      // setBoardDetail swaps geometry by index, so each mesh needs its original.
+      this.originals.push(...arms.meshes.map((mesh) => mesh.geometry));
     } catch (error) {
       console.warn(`[pieces] could not arm "${this.kind}"`, error);
     }
@@ -743,7 +797,7 @@ export class PieceView {
     const action = this.actions.get(name);
     if (!action || !this.mixer) return 0;
     const clip = action.getClip();
-    const target = oneShotSeconds(this.kind, name);
+    const target = name==="attack" && !this.majestic && this.visual.getObjectByName("StaffFocus") ? 1.28 : oneShotSeconds(this.kind, name);
     const timeScale = THREE.MathUtils.clamp(
       clip.duration / target,
       this.majestic ? 0.45 : 0.75,
@@ -890,13 +944,13 @@ export class PieceView {
    * fire hangs off the prop wherever the casting arm has swung it.
    */
   castOrigin(): THREE.Vector3 {
-    const focus = this.arms?.focus;
+    const focus = this.arms?.focus ?? this.visual.getObjectByName("StaffFocus");
     if (focus) {
       focus.updateWorldMatrix(true, false);
       return focus.getWorldPosition(new THREE.Vector3());
     }
     // No prop (an unrigged fallback figure): cast from where the hands would be.
-    const height = PIECE_HEIGHT[this.kind] * 0.78;
+    const height = this.displayedHeight * 0.78;
     return this.container.position.clone().setY(this.container.position.y + height);
   }
 
@@ -977,7 +1031,7 @@ export class PieceView {
     }
     const glowMaterial = this.glow.material as THREE.MeshBasicMaterial;
     glowMaterial.opacity = 0.16 * value;
-    if (this.shadow) (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.55 * value;
+    if (this.shadow) (this.shadow.material as THREE.MeshBasicMaterial).opacity = 0.89 * value;
     if (this.badge) {
       (this.badge.material as THREE.SpriteMaterial).opacity = this.badgeOpacity * value;
     }
@@ -991,10 +1045,17 @@ export class PieceView {
   setFacing(forward: THREE.Vector3, remember = true): void {
     const quaternion = orientationCorrection(forward);
     this.visual.quaternion.copy(quaternion);
+    this.alignShadow();
     if (remember) this.homeFacing.copy(quaternion);
   }
 
+  private alignShadow() {
+    if (this.shadow?.userData.followsFacing)
+      this.shadow.quaternion.copy(this.visual.quaternion).multiply(flatShadow);
+  }
+
   update(delta: number, elapsed: number): void {
+    this.alignShadow();
     this.hit = Math.max(0, this.hit - delta * 2.4);
     this.aura = Math.max(0, this.aura - delta * 1.8);
 
@@ -1039,10 +1100,13 @@ export class PieceView {
       this.runtime.rotation.x = breath * 0.008 * amplitude + this.strikeTilt;
     }
 
-    const target = this.selected ? 0.5 : this.hovered ? 0.32 : 0.06;
+    const target = this.selected ? 0.5 : this.hovered ? 0.32 : 0;
     const alarmPulse = this.alarm > 0 ? (Math.sin(elapsed * 7) * 0.5 + 0.5) * this.alarm : 0;
     const hitGlow = this.hit * this.hit * 2.6;
     for (const material of this.materials) {
+      // Self-lit props (staff flames, crystals, orbs) keep their own glow;
+      // basic materials have no emissive slot at all.
+      if (!material.emissive || material.userData.ownGlow) continue;
       const value = this.baseEmissive + target * 0.9 + alarmPulse * 1.5 + hitGlow;
       material.emissiveIntensity += (value - material.emissiveIntensity) * Math.min(1, delta * 8);
       if (this.hit > 0.02) material.emissive.setHex(0xff3418);
@@ -1065,7 +1129,7 @@ export class PieceView {
     glowMaterial.opacity += (glowTarget - glowMaterial.opacity) * Math.min(1, delta * 8);
     this.glow.scale.setScalar(1 + (this.selected ? 0.16 : 0) + alarmPulse * 0.25 + settle * 0.5);
 
-    this.updateBadge(delta, elapsed, alarmPulse);
+    this.updateBadge(delta, alarmPulse);
     this.updateToken(delta, alarmPulse);
   }
 
@@ -1078,6 +1142,7 @@ export class PieceView {
     this.updateToken(delta, 0);
     const hitGlow = this.hit * this.hit * 3;
     for (const material of this.materials) {
+      if (!material.emissive || material.userData.ownGlow) continue;
       const value = this.baseEmissive + hitGlow;
       material.emissiveIntensity += (value - material.emissiveIntensity) * Math.min(1, delta * 10);
       material.emissive.setHex(this.hit > 0.02 ? 0xff3418 : this.color === "w" ? 0x2a4d94 : 0x711a12);
@@ -1143,6 +1208,12 @@ function applyFactionLook(
   color: Faction,
   ownLivery: boolean,
 ): void {
+  if (material.userData.portrait) return;
+  // Unlit glows (MeshBasicMaterial: the king's orbs, hand fire) have no
+  // emissive uniform; giving them an emissive colour broke every frame
+  // ("refreshUniformsCommon ... reading 'value'").
+  if (!("emissive" in material)) return;
+  if (ownLivery && material.vertexColors && (!material.map || material.map instanceof THREE.DataTexture)) return;
   if (ownLivery && material.map) {
     // The sculpt was painted for this army — feathers, jade and gold would be
     // destroyed by a flat tint, so only the surface response is touched.
@@ -1232,7 +1303,7 @@ const colliderGeometries = new Map<PieceKind, THREE.BoxGeometry>();
 function sharedColliderGeometry(kind: PieceKind): THREE.BoxGeometry {
   let geometry = colliderGeometries.get(kind);
   if (!geometry) {
-    geometry = new THREE.BoxGeometry(0.86, PIECE_HEIGHT[kind] * 1.1, 0.86);
+    geometry = new THREE.BoxGeometry(0.60, PIECE_HEIGHT[kind] * 0.92, 0.48);
     colliderGeometries.set(kind, geometry);
   }
   return geometry;
@@ -1267,10 +1338,64 @@ function sharedGlowTexture(): THREE.Texture {
   return glowTexture;
 }
 
+function shadowSpot(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, opacity: number) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(w, h);
+  const gradient = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+  gradient.addColorStop(0, "rgba(0,0,0," + opacity + ")");
+  gradient.addColorStop(0.38, "rgba(0,0,0," + opacity * 0.68 + ")");
+  gradient.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(-1, -1, 2, 2);
+  ctx.restore();
+}
+
+const flatShadow = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+const bootMaps = new Map<string, THREE.Texture>();
+
+// Use the scanned soles in the normalized model. The weapon and cape shift
+// the model centre, so a fixed pair of dots lands between or behind the feet.
+function bootShadow(model: THREE.Object3D) {
+  const plate = model.getObjectByName("plate") as THREE.Mesh | undefined;
+  if (!plate) return sharedShadowTexture();
+  const key = [model.scale.x, model.position.x, model.position.z].join(",");
+  const saved = bootMaps.get(key);
+  if (saved) return saved;
+  const feet = [new THREE.Box3(), new THREE.Box3()];
+  const v = new THREE.Vector3(), p = plate.geometry.getAttribute("position");
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    const side = v.x > 0 ? 1 : 0;
+    v.multiply(model.scale).add(model.position);
+    if (v.y < 0.028) feet[side].expandByPoint(v);
+  }
+  if (feet.some((foot) => foot.isEmpty())) return sharedShadowTexture();
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext("2d")!;
+  shadowSpot(ctx, 64, 64, 59, 49, 0.68);
+  const px = 128 / 0.95;
+  for (const foot of feet) {
+    const center = foot.getCenter(new THREE.Vector3()), size = foot.getSize(new THREE.Vector3());
+    shadowSpot(ctx, 64 + px * center.x, 64 + px * center.z,
+      px * (size.x * 0.6 + 0.042), px * (size.z * 0.55 + 0.036), 1);
+  }
+  const map = Object.assign(new THREE.CanvasTexture(canvas), { __shared: true });
+  bootMaps.set(key, map);
+  return map;
+}
+
 let shadowTexture: THREE.Texture | null = null;
 function sharedShadowTexture(): THREE.Texture {
   if (!shadowTexture) {
-    shadowTexture = radialTexture("rgba(0,0,0,0.85)", "rgba(0,0,0,0)");
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 128;
+    const ctx = canvas.getContext("2d")!;
+    shadowSpot(ctx, 61, 61, 61, 48, 0.78);
+    shadowSpot(ctx, 48, 63, 19, 28, 0.96);
+    shadowSpot(ctx, 80, 65, 19, 28, 0.96);
+    shadowTexture = new THREE.CanvasTexture(canvas);
     (shadowTexture as THREE.Texture & { __shared?: boolean }).__shared = true;
   }
   return shadowTexture;
@@ -1339,6 +1464,24 @@ async function loadGltf(loader: GLTFLoader, url: string, attempts = 4): Promise<
  * board always fills, whatever the network does.
  */
 export class PieceFactory {
+  private lineup?: Lineup;
+  private fantasyTemplates = new Map<string, Template>();
+
+  setArmies(lineup?: Lineup) {
+    this.lineup = lineup;
+  }
+
+  private armyTemplate(color: Faction, kind: PieceKind): Template {
+    const army = this.lineup![color];
+    const key = army + color + kind;
+    let template = this.fantasyTemplates.get(key);
+    if (!template) {
+      const {scene, clips} = figure(army, color, kind);
+      template = this.normalize(scene, kind, clips, true);
+      this.fantasyTemplates.set(key, template);
+    }
+    return template;
+  }
   private templates = new Map<TemplateKey, Template>();
   private loader = new GLTFLoader();
   private loaded = false;
@@ -1391,6 +1534,7 @@ export class PieceFactory {
   }
 
   async load(onProgress?: (loaded: number, total: number) => void): Promise<void> {
+    if (this.lineup) { this.loaded = true; onProgress?.(12,12); return; }
     const kinds = Object.keys(PIECE_MODEL_URLS.w) as PieceKind[];
     const factions: Faction[] = ["w", "b"];
     const jobs: { faction: Faction; kind: PieceKind }[] = [];
@@ -1608,7 +1752,11 @@ export class PieceFactory {
     const size = new THREE.Vector3();
     box.getSize(size);
     const height = Math.max(0.0001, size.y);
-    const scale = PIECE_HEIGHT[kind] / height;
+    const scale =
+      (PIECE_HEIGHT[kind] *
+        (scene.userData.integratedEquipment ? FANTASY_SCALE : 1) *
+        (scene.userData.heightScale ?? 1)) /
+      height;
 
     const centre = new THREE.Vector3();
     box.getCenter(centre);
@@ -1623,7 +1771,7 @@ export class PieceFactory {
   }
 
   create(kind: PieceKind, color: Faction, options: PieceVisualOptions): PieceView {
-    const template = this.templates.get(`${color}${kind}`);
+    const template = this.lineup ? this.armyTemplate(color, kind) : this.templates.get(`${color}${kind}`);
     if (!template) throw new Error(`piece template "${color}${kind}" not loaded`);
 
     // Skinned meshes must never share a skeleton between instances.
@@ -1649,7 +1797,7 @@ export class PieceFactory {
     this.clipListener = null;
     this.clipJobs.clear();
     this.clipSources.clear();
-    for (const template of this.templates.values()) {
+    for (const template of [...this.templates.values(), ...this.fantasyTemplates.values()]) {
       template.scene.traverse((node) => {
         const mesh = node as THREE.Mesh;
         if (!mesh.isMesh) return;
@@ -1662,6 +1810,7 @@ export class PieceFactory {
         }
       });
     }
+    this.fantasyTemplates.clear();
     this.templates.clear();
   }
 }

@@ -1,3 +1,4 @@
+import { fieldstone } from "./stone";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
@@ -210,9 +211,9 @@ export class JungleOverlay {
    */
   private buildForest(): void {
     const bark = earthSurface();
-    const trunkGeo = this.track(new THREE.CylinderGeometry(0.28, 0.62, 1, 6, 1));
+    const trunkGeo = this.track(new THREE.CylinderGeometry(0.28, 0.62, 1, 10, 1));
     trunkGeo.translate(0, 0.5, 0);
-    const blobGeo = this.track(new THREE.IcosahedronGeometry(1, 0));
+    const blobGeo = this.track(fieldstone(1, 8));
 
     const trunkMat = this.track(
       new THREE.MeshStandardMaterial({
@@ -239,7 +240,7 @@ export class JungleOverlay {
     this.windUniforms.push(time);
     for (let layer = 0; layer < layers; layer += 1) {
       const material = this.track(
-        new THREE.MeshStandardMaterial({ color: 0x4f8c33, roughness: 0.95, metalness: 0, flatShading: true }),
+        new THREE.MeshStandardMaterial({ color: 0x4f8c33, roughness: 0.95, metalness: 0, vertexColors: true }),
       );
       addSway(material, time, 0.05 + layer * 0.02, 0.6);
       this.canopyMaterials.push(material);

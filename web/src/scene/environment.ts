@@ -1,7 +1,8 @@
+import { carvedColumn, fieldstone } from "./stone";
 import * as THREE from "three";
 
-import { flagstoneTexture, marbleTexture, shaftTexture, sparkTexture } from "./textures";
-import { marbleSurface, stoneSurface } from "./detail";
+import { flagstoneTexture, daisTexture, shaftTexture, sparkTexture } from "./textures";
+import { stoneSurface } from "./detail";
 import type { ArenaLook } from "./arena";
 import { ARENA_LOOKS, DEFAULT_ARENA } from "./arena";
 import type { QualityPreset } from "./quality";
@@ -19,6 +20,9 @@ interface Torch {
  * arches, high windows with volumetric-feeling shafts, drifting dust, ember
  * particles and four flickering torches against one warm key light.
  */
+/** Share of each arena's sky (hemisphere) light that is kept. */
+const SKY_FILL = 0.6;
+
 export class CastleHall {
   readonly group = new THREE.Group();
   readonly keyLight: THREE.DirectionalLight;
@@ -52,16 +56,21 @@ export class CastleHall {
     this.group.add(this.hemi);
 
     this.keyLight = new THREE.DirectionalLight(0xffd7a1, 2.6);
-    this.keyLight.position.set(-9, 15, 7);
+    // Lower in the sky than before, so the figures throw longer shadows
+    // across the squares and their forms model from one side.
+    this.keyLight.position.set(-10, 11.5, 7);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.camera.near = 1;
     this.keyLight.shadow.camera.far = 45;
-    this.keyLight.shadow.camera.left = -9;
-    this.keyLight.shadow.camera.right = 9;
-    this.keyLight.shadow.camera.top = 9;
-    this.keyLight.shadow.camera.bottom = -9;
-    this.keyLight.shadow.bias = -0.0008;
-    this.keyLight.shadow.normalBias = 0.02;
+    // Fitted to the board and its border (about +-5) with some margin for
+    // pieces stepping off it: the same map then resolves far finer shadows.
+    this.keyLight.shadow.camera.left = -6.5;
+    this.keyLight.shadow.camera.right = 6.5;
+    this.keyLight.shadow.camera.top = 6.5;
+    this.keyLight.shadow.camera.bottom = -6.5;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.012;
+    this.keyLight.shadow.radius = 3;
     this.group.add(this.keyLight);
     this.group.add(this.keyLight.target);
 
@@ -110,17 +119,17 @@ export class CastleHall {
     floor.receiveShadow = true;
     this.group.add(floor);
 
-    const marble = marbleSurface();
+
     // Dais the board rests on.
-    const daisGeo = this.track(new THREE.CylinderGeometry(9.4, 10.4, 0.5, 48, 1));
+    const daisGeo = this.track(new THREE.CylinderGeometry(7.6, 7.7, 0.5, 96, 1));
     const daisMat = this.track(
       new THREE.MeshStandardMaterial({
-        map: this.track(marbleTexture(true)),
+        map: this.track(daisTexture(map)),
         color: 0x5b5449,
         roughness: 0.85,
-        normalMap: marble.normalMap,
+        normalMap: stone.normalMap,
         normalScale: new THREE.Vector2(0.5, 0.5),
-        roughnessMap: marble.roughnessMap,
+        roughnessMap: stone.roughnessMap,
       }),
     );
     this.daisMaterial = daisMat;
@@ -128,6 +137,16 @@ export class CastleHall {
     dais.position.y = -0.62;
     dais.receiveShadow = true;
     this.group.add(dais);
+    const lip = this.track(new THREE.LatheGeometry([
+      new THREE.Vector2(8.02, -0.65), new THREE.Vector2(8.02, -0.56),
+      new THREE.Vector2(7.96, -0.52), new THREE.Vector2(7.77, -0.52),
+      new THREE.Vector2(7.70, -0.48), new THREE.Vector2(7.70, -0.44),
+      new THREE.Vector2(7.74, -0.41), new THREE.Vector2(7.74, -0.39),
+      new THREE.Vector2(7.68, -0.37), new THREE.Vector2(7.59,-0.37),
+    ],96));
+    const rim = new THREE.Mesh(lip, material);
+    rim.receiveShadow = true;
+    this.group.add(rim);
   }
 
   private buildColonnade(): void {
@@ -144,7 +163,7 @@ export class CastleHall {
       }),
     );
     this.pillarMaterial = stone;
-    const pillarGeo = this.track(new THREE.CylinderGeometry(0.62, 0.72, 10, 14, 1));
+    const pillarGeo = this.track(carvedColumn());
     const capitalGeo = this.track(new THREE.BoxGeometry(1.7, 0.5, 1.7));
     const archGeo = this.track(new THREE.TorusGeometry(2.1, 0.34, 8, 20, Math.PI));
 
@@ -228,10 +247,11 @@ export class CastleHall {
     for (const [centre, span, height] of ruins) wallArc(centre, span, height);
 
     // Rubble heaped where the wall came down.
-    const rubbleGeo = this.track(new THREE.IcosahedronGeometry(0.9, 0));
+    const rubbleGeo = this.track(fieldstone(0.9));
     const rubbleMat = this.track(
       new THREE.MeshStandardMaterial({
         color: 0x3b352d,
+        vertexColors: true,
         roughness: 1,
         normalMap: pillarStone.normalMap,
         normalScale: new THREE.Vector2(1.3, 1.3),
@@ -239,7 +259,7 @@ export class CastleHall {
       }),
     );
     this.rubbleMaterial = rubbleMat;
-    const rubble = new THREE.InstancedMesh(rubbleGeo, rubbleMat, 54);
+    const rubble = this.track(new THREE.InstancedMesh(rubbleGeo, rubbleMat, 54 + 16 * 9));
     rubble.castShadow = true;
     rubble.receiveShadow = true;
     const dummy = new THREE.Object3D();
@@ -251,6 +271,24 @@ export class CastleHall {
       dummy.scale.set(0.4 + Math.abs(Math.sin(i)) * 0.9, 0.3 + Math.abs(Math.cos(i * 1.3)) * 0.5, 0.4 + Math.abs(Math.cos(i)) * 0.9);
       dummy.updateMatrix();
       rubble.setMatrixAt(i, dummy.matrix);
+    }
+    // Fragments collect at the lip, leaving the central board and its labels clear.
+    const tint = new THREE.Color();
+    for (let cluster = 0; cluster < 16; cluster++) {
+      const a = cluster * Math.PI / 8 + Math.sin(cluster * 5.3) * 0.12;
+      for (let j = 0; j < 9; j++) {
+        const i = 54 + cluster * 9 + j;
+        const angle = a + Math.sin(i * 9.9) * j * 0.024;
+        const radius = 8.43 + Math.cos(cluster * 3.7) * 1.3 + Math.sin(i * 1.34) * 0.32;
+        const height = radius < 7.64 ? -0.37 : radius < 8 ? -0.52 : -0.62;
+        const scale = (0.5 + Math.sin(i * 3.9) * 0.17) / (1 + j * 0.55);
+        dummy.position.set(Math.cos(angle) * radius, height + scale * 0.13, Math.sin(angle) * radius);
+        dummy.rotation.set(i * 0.5, i * 1.43, i * 0.22);
+        dummy.scale.set(scale, scale * 0.63, scale * 0.79);
+        dummy.updateMatrix();
+        rubble.setMatrixAt(i, dummy.matrix);
+        rubble.setColorAt(i, tint.setScalar(0.93 + 0.39 * Math.sin(i * 4.1)));
+      }
     }
     rubble.instanceMatrix.needsUpdate = true;
     this.group.add(rubble);
@@ -411,9 +449,20 @@ export class CastleHall {
     this.embers = null;
   }
 
+  private updateFill(): void {
+    const bounce = this.quality === "low" ? 0.28 * this.look.torch.intensity : 0;
+    // The sky fill is held well under the sun: at full strength it filled
+    // every shadow on the figures and flattened them into cut-outs.
+    this.hemi.intensity = (this.look.hemi.intensity + bounce) * SKY_FILL;
+  }
+
   applyQuality(preset: QualityPreset): void {
     this.quality = preset;
     const settings = QUALITY_SETTINGS[preset];
+    // Keep the visible flames. Low replaces four per-pixel point lights
+    // with a small contribution from the existing hemisphere light.
+    for (const torch of this.torches) torch.light.visible = preset !== "low";
+    this.updateFill();
     this.keyLight.castShadow = settings.shadows;
     this.keyLight.shadow.mapSize.set(settings.shadowMapSize, settings.shadowMapSize);
     if (this.keyLight.shadow.map) {
@@ -434,14 +483,18 @@ export class CastleHall {
 
     this.hemi.color.setHex(look.hemi.sky);
     this.hemi.groundColor.setHex(look.hemi.ground);
-    this.hemi.intensity = look.hemi.intensity;
+    this.updateFill();
 
     this.keyLight.color.setHex(look.keyLight.color);
-    this.keyLight.intensity = look.keyLight.intensity;
-    this.keyLight.position.set(...look.keyLight.position);
+    // A stronger, lower sun than the theme's own: it models the figures from
+    // one side and throws longer shadows across the board, while the weaker
+    // sky fill (updateFill) keeps the shadow side dark enough to read.
+    this.keyLight.intensity = look.keyLight.intensity * 1.18;
+    const [kx, ky, kz] = look.keyLight.position;
+    this.keyLight.position.set(kx * 1.1, ky * 0.68, kz * 1.1);
 
     this.fillLight.color.setHex(look.fill.color);
-    this.fillLight.intensity = look.fill.intensity;
+    this.fillLight.intensity = look.fill.intensity * 0.8;
     this.fillLight.position.set(...look.fill.position);
 
     this.floorMaterial?.color.setHex(look.stone.floor);

@@ -24,7 +24,10 @@ type Phase = "loading" | "menu" | "lobby" | "playing";
 
 const ATTRACT_DELAY_MS = 30_000;
 
+import { initialLineup, type Lineup } from "../core/armies";
+
 export function GameShell() {
+  const [lineup,setLineup] = useState<Lineup | undefined>(initialLineup);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<SceneEngine | null>(null);
   const attractTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -37,6 +40,16 @@ export function GameShell() {
     () => review.quality ?? detectQualityPreset(),
     [review.quality],
   );
+  const [volume, setVolume] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("kings-gambit.volume"));
+      if (Number.isInteger(saved) && saved > 0 && saved <= 100) return saved;
+    } catch { /* Storage may be disabled. */ }
+    return 50;
+  });
+  useEffect(() => {
+    try { localStorage.setItem("kings-gambit.volume", String(volume)); } catch { /* Session only. */ }
+  }, [volume]);
   const [settings, setSettings] = useState<GameSettings>(() => ({
     quality: detected,
     era: review.era ?? DEFAULT_ERA,
@@ -45,7 +58,7 @@ export function GameShell() {
     captureCinematics: true,
     rotateBoard: true,
     rankBadges: true,
-    muted: false,
+    muted: true,
   }));
 
   /**
@@ -140,6 +153,7 @@ export function GameShell() {
 
     engineRef.current = engine;
     engine.setInteractive(false);
+    if (!review.era && !review.review && !review.fen && eraAtBoot === DEFAULT_ERA) engine.setArmies(initialLineup);
     engine.start();
 
     void engine.load().then(async () => {
@@ -212,8 +226,12 @@ export function GameShell() {
     engine.setCaptureCinematics(settings.captureCinematics);
     engine.setRotateBoard(settings.rotateBoard);
     engine.setRankBadges(settings.rankBadges);
-    audio.setMuted(settings.muted);
+
   }, [settings, qualityPinned]);
+
+  useEffect(() => {
+    audio.setMuted(settings.muted, volume / 100);
+  }, [settings.muted, volume]);
 
   // ------------------------------------------------ manual graphics choice
   /**
@@ -282,6 +300,11 @@ export function GameShell() {
       void audio.unlock();
       audio.blip("press");
       const engine = engineRef.current;
+      // A rematch omits armies. An explicit null restores the period roster.
+      if (config.armies !== undefined) {
+        engine?.setArmies(config.armies ?? undefined);
+        setLineup(config.armies ?? undefined);
+      }
       const showcase = config.mode === "demo";
       engine?.setAttract(false);
       engine?.setInteractive(true);
@@ -451,6 +474,11 @@ export function GameShell() {
     engineRef.current?.setCameraPreset(preset);
   }, []);
 
+  const handleResetView = useCallback((side: "white" | "black") => {
+    audio.blip("press");
+    engineRef.current?.resetView(side);
+  }, []);
+
   const handleFlipCamera = useCallback(() => {
     audio.blip("press");
     engineRef.current?.flipCamera();
@@ -532,6 +560,7 @@ export function GameShell() {
 
         {phase === "menu" && !introPlaying ? (
           <MainMenu
+            period={eraAtBoot === DEFAULT_ERA ? undefined : ERAS[eraAtBoot].label}
             onStart={startMatch}
             onPlayOnline={() => setPhase("lobby")}
             onOpenSettings={() => setShowSettings(true)}
@@ -567,8 +596,14 @@ export function GameShell() {
 
         {phase === "playing" && !cinema ? (
           <Hud
+            lineup={online ? undefined : lineup}
             snapshot={snapshot}
             muted={settings.muted}
+            volume={volume}
+            onVolume={(level) => {
+              if (level > 0) setVolume(level);
+              setSettings(current => current.muted === (level === 0) ? current : { ...current, muted: level === 0 });
+            }}
             fps={fps}
             onNewGame={returnToMenu}
             onUndo={handleUndo}
@@ -577,6 +612,7 @@ export function GameShell() {
             onFullscreen={handleFullscreen}
             onSettings={() => setShowSettings(true)}
             onCamera={handleCamera}
+            onResetView={handleResetView}
             onFlipCamera={handleFlipCamera}
             cameraFlipped={cameraFlipped}
             tactical={tactical}

@@ -80,31 +80,173 @@ export function marbleTexture(dark: boolean): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  grain(ctx, size, dark ? 16 : 12, 1);
+  if (!dark) whiteMarble(ctx, size);
+  else grain(ctx, size, 16, 1);
   return toTexture(canvas);
 }
 
-/** Rough castle flagstone floor with mortar joints. */
+/**
+ * Polished statuary marble over the base wash: a cool white ground, soft
+ * grey clouding and crisp, branching grey veins with hairline tributaries.
+ * Little grain, since a polished face shows the stone, not its surface.
+ */
+function whiteMarble(ctx: CanvasRenderingContext2D, size: number) {
+  ctx.fillStyle = "rgba(246,244,239,0.82)";
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 18; i += 1) {
+    const x = Math.random() * size,
+      y = Math.random() * size,
+      r = 60 + Math.random() * 170;
+    const gradient = ctx.createRadialGradient(x, y, 0, x, y, r);
+    const tone = 196 + Math.random() * 30;
+    gradient.addColorStop(0, `rgba(${tone},${tone + 2},${tone + 6},0.22)`);
+    gradient.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const vein = (x: number, y: number, angle: number, width: number, alpha: number, steps: number, depth: number) => {
+    ctx.lineCap = "round";
+    for (let s = 0; s < steps; s += 1) {
+      angle += (Math.random() - 0.5) * 0.45;
+      const nx = x + Math.cos(angle) * 6,
+        ny = y + Math.sin(angle) * 6;
+      const fade = Math.sin((Math.PI * (s + 1)) / (steps + 1));
+      // A soft halo first, then the sharp line inside it.
+      ctx.strokeStyle = `rgba(150,152,158,${0.07 * fade * alpha})`;
+      ctx.lineWidth = width * 4;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(nx, ny);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(92,94,102,${0.55 * fade * alpha})`;
+      ctx.lineWidth = width * (0.6 + 0.4 * fade);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(nx, ny);
+      ctx.stroke();
+      if (depth > 0 && Math.random() < 0.035)
+        vein(nx, ny, angle + (Math.random() < 0.5 ? -1 : 1) * (0.5 + Math.random() * 0.6), width * 0.5, alpha * 0.8, 10 + Math.floor(Math.random() * 30), depth - 1);
+      x = nx;
+      y = ny;
+    }
+  };
+  // Veins run in one loose direction across the slab, as in a cut block.
+  const flow = Math.random() * Math.PI;
+  for (let v = 0; v < 5; v += 1)
+    vein(Math.random() * size, Math.random() * size, flow + (Math.random() - 0.5) * 0.7, 1.2 + Math.random() * 1.4, 1, 70 + Math.floor(Math.random() * 50), 2);
+  for (let v = 0; v < 14; v += 1)
+    vein(Math.random() * size, Math.random() * size, flow + (Math.random() - 0.5) * 1.2, 0.45, 0.55, 20 + Math.floor(Math.random() * 40), 0);
+  grain(ctx, size, 5, 1);
+}
+
+/** Tileable courses of worn limestone, with chipped corners and hairline faults. */
 export function flagstoneTexture(): THREE.CanvasTexture {
   const size = 512;
   const { canvas, ctx } = createCanvas(size);
-  ctx.fillStyle = "#1b1a19";
+  let seed = 4171;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  ctx.fillStyle = "#38352f";
   ctx.fillRect(0, 0, size, size);
-
-  const cell = size / 4;
-  for (let row = 0; row < 4; row += 1) {
-    for (let col = 0; col < 4; col += 1) {
-      const offset = row % 2 === 0 ? 0 : cell / 2;
-      const x = (col * cell + offset) % size;
-      const y = row * cell;
-      const shade = 38 + Math.random() * 26;
-      ctx.fillStyle = `rgb(${shade},${shade - 2},${shade - 5})`;
-      ctx.fillRect(x + 3, y + 3, cell - 6, cell - 6);
-      ctx.fillStyle = "rgba(255,255,255,0.03)";
-      ctx.fillRect(x + 3, y + 3, cell - 6, 3);
+  for (let row=0; row<5; row++) {
+    for (let col=0; col<4; col++) {
+      const tile = document.createElement("canvas");
+      tile.width = 128;
+      tile.height = 103;
+      const c = tile.getContext("2d")!;
+      c.beginPath();
+      for(let edge=0;edge<4;edge++) {
+        const inset = 3 + random()*8;
+        const w = edge%2 ? 103 : 128;
+        c.save();
+        c.translate([0,128,128,0][edge], [0,0,103,103][edge]);
+        c.rotate(edge*Math.PI/2);
+        c.lineTo(inset,2);
+        for(let j=1;j<12;j++) c.lineTo(w*j/12,1+random()**3*5);
+        c.lineTo(w-inset,2);
+        c.restore();
+      }
+      c.closePath();
+      c.save();
+      c.clip();
+      const shade = Math.round(132+random()*53);
+      c.fillStyle = 'rgb('+shade+','+(shade-3)+','+(shade-8)+')';
+      c.fillRect(0,0,128,103);
+      c.lineWidth=9;
+      c.strokeStyle="rgba(34,28,19,.28)";
+      c.stroke();
+      c.translate(0,2);
+      c.strokeStyle="rgba(245,236,209,.62)";
+      c.lineWidth=3;
+      c.stroke();
+      c.restore();
+      c.clip();
+      for(let j=0;j<80;j++){
+        c.fillStyle=j%2?"rgba(49,42,24,.09)":"rgba(252,241,216,.08)";
+        c.beginPath();
+        c.arc(random()*128, random()*103, random()**3*18+0.4, 0, Math.PI*2);
+        c.fill();
+      }
+      if(random()<0.45) {
+        let x = random()*128;
+        c.beginPath();
+        c.moveTo(x,0);
+        for(let j=1;j<13;j++) c.lineTo(x+=random()*13-6.5,j*6);
+        c.strokeStyle="rgba(34,29,22,.52)";
+        c.lineWidth=1.35;
+        c.stroke();
+      }
+      const x=col*128+(row%2)*64, y=Math.round(row*size/5);
+      ctx.drawImage(tile,x,y);
+      if(x+128>size) ctx.drawImage(tile,x-size,y);
     }
   }
-  grain(ctx, size, 26, 1);
+  grain(ctx, size, 37, 1);
+  return toTexture(canvas);
+}
+
+/** Cut radial blocks and incised concentric grooves around the board. */
+export function daisTexture(paving: THREE.CanvasTexture): THREE.CanvasTexture {
+  const { canvas, ctx } = createCanvas(1024);
+  const pattern = ctx.createPattern(paving.image as HTMLCanvasElement, "repeat")!;
+  ctx.fillStyle=pattern;
+  ctx.fillRect(0,0,1024,1024);
+  ctx.translate(512,512);
+  const shade=ctx.createRadialGradient(0,0,200,0,0,512);
+  shade.addColorStop(0,"rgba(18,13,10,.62)");
+  shade.addColorStop(.5,"rgba(28,23,17,.08)");
+  shade.addColorStop(1,"rgba(23,19,10,.23)");
+  ctx.fillStyle=shade;
+  ctx.fillRect(-512,-512,1024,1024);
+  for(const r of [401,409,485,496,507]){
+    ctx.beginPath();
+    ctx.arc(0,0,r,0,2*Math.PI);
+    ctx.strokeStyle="#3d382e";
+    ctx.lineWidth=5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0,0,r+3,0,2*Math.PI);
+    ctx.strokeStyle="#c3b99d";
+    ctx.lineWidth=1.7;
+    ctx.stroke();
+  }
+  for(let i=0;i<48;i++){
+    ctx.rotate(Math.PI/24);
+    ctx.fillStyle="rgba(29,24,16,.64)";
+    ctx.fillRect(410,-1.5,74,3);
+    ctx.save();
+    ctx.rotate(Math.PI/48);
+    ctx.translate(446,0);
+    ctx.rotate(Math.PI/4);
+    ctx.strokeStyle="rgba(74,57,31,.78)";
+    ctx.lineWidth=3;
+    ctx.strokeRect(-11,-11,22,22);
+    ctx.fillStyle="#c9ad73";
+    ctx.fillRect(-5,-5,10,10);
+    ctx.restore();
+  }
   return toTexture(canvas);
 }
 

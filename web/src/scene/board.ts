@@ -236,14 +236,16 @@ export class BoardView {
     const lightMaterial = this.track(
       new THREE.MeshPhysicalMaterial({
         map: lightMap,
-        color: 0xf6efe0,
-        roughness: 0.22,
-        metalness: 0.02,
-        clearcoat: 0.7,
-        clearcoatRoughness: 0.18,
+        // Aged ivory marble: honed rather than lacquered. The near-mirror
+        // white blew out next to the figures and swallowed their shadows.
+        color: 0xd8d0c0,
+        roughness: 0.26,
+        metalness: 0,
+        clearcoat: 0.45,
+        clearcoatRoughness: 0.12,
         envMapIntensity: 0.9,
         normalMap: marble.normalMap,
-        normalScale: new THREE.Vector2(0.35, 0.35),
+        normalScale: new THREE.Vector2(0.07, 0.07),
         roughnessMap: marble.roughnessMap,
       }),
     );
@@ -346,6 +348,9 @@ export class BoardView {
         roughnessMap: metal.roughnessMap,
       }),
     );
+    top.emissiveMap = top.map;
+    top.emissive.setHex(0xffefcf);
+    top.emissiveIntensity = 0.76;
     this.borderMaterial = top;
     const materials = [stone, stone, top, stone, stone, stone];
     const base = new THREE.Mesh(geometry, materials);

@@ -1,0 +1,86 @@
+.army-screen {
+  display: flex;
+  overflow: auto;
+  padding: 16px;
+  background: radial-gradient(ellipse, #17101a55, #050407cf);
+  color: #f4e3bd;
+}
+.army-panel {
+  margin: auto;
+  width: min(100%, 540px);
+  padding: clamp(14px, 4vw, 26px);
+}
+.army-panel canvas.army-gallery {
+  display: block;
+  position: static;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 2;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 25% 72%, #c8ab7426, transparent 35%),
+    radial-gradient(ellipse at 75% 72%, #c8ab7426, transparent 35%);
+}
+.army-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.army-columns legend {
+  text-align: center;
+  letter-spacing: 0.13em;
+  font-size: 0.78rem;
+  margin: auto;
+}
+.army-columns button {
+  display: block;
+  width: 100%;
+  background: #07070980;
+  border: 1px solid #ba986f40;
+  border-radius: 5px;
+  margin-top: 7px;
+  padding: 7px 0;
+  line-height: 1.15;
+}
+.army-columns button:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  border-color: currentColor;
+}
+.army-columns button[aria-pressed="true"] {
+  background: color-mix(in srgb, currentColor 13%, #121013);
+  box-shadow: inset 3px 0 currentColor;
+}
+.army-columns small {
+  display: block;
+  color: #cebfaa;
+  font-size: 0.8rem;
+  margin-top: 3px;
+}
+@media (max-height: 690px) {
+  .army-panel {
+    max-width: 420px;
+    padding: 14px;
+  }
+  .army-columns button {
+    padding: 4px 0;
+  }
+}
+
+.rank-gallery {
+  display: flex;
+  justify-content: center;
+  gap: 3px;
+  margin: 0 0 14px;
+  flex-wrap: wrap;
+}
+.rank-gallery button {
+  color: #caba9b;
+  font-size: 0.88rem;
+  padding: 3px 8px;
+  border-bottom: 2px solid transparent;
+}
+.rank-gallery button:hover,
+.rank-gallery button[aria-pressed="true"] {
+  color: #ffe6aa;
+  border-color: #d4ad65;
+  background: #f4ce7c12;
+}

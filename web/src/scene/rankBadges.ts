@@ -1,12 +1,4 @@
-/**
- * Floating rank badges — the little crests that hover over every figure so the
- * player can read the board at a glance.
- *
- * Each badge is a canvas-drawn plaque: a gothic heater crest for the ivory
- * kingdom, a stepped sun disc for the Sun Empire, with a hand-drawn chess
- * silhouette inside. Textures are cached per kind + faction (12 in total) and
- * shared by every sprite, so the whole set costs a dozen small textures.
- */
+/** Shared high-contrast rank markers for the board and tactical view. */
 
 import * as THREE from "three";
 
@@ -14,41 +6,15 @@ import type { Faction, PieceKind } from "../core/types";
 
 const SIZE = 256;
 
-interface BadgeTheme {
-  /** Outer bezel. */
-  rim: string;
-  /** Inner hairline, a second metal against the bezel. */
-  inner: string;
-  plate: string;
-  glyph: string;
-  glow: string;
-}
-
-const THEMES: Record<Faction, BadgeTheme> = {
-  w: {
-    rim: "#edd08c",
-    inner: "#8a672a",
-    plate: "rgba(13,19,33,0.92)",
-    glyph: "#f8ebcb",
-    glow: "rgba(126,172,255,0.55)",
-  },
-  b: {
-    rim: "#ff7d54",
-    inner: "#4ecfbb",
-    plate: "rgba(26,11,9,0.94)",
-    glyph: "#ffd9a4",
-    glow: "rgba(255,108,72,0.55)",
-  },
-};
-
-/** Badge width in world units (1 unit = one board square). */
+// Perspective-independent widths as a fraction of the camera's focal length.
+// At 46 degrees these are 27–31 px tall on an 800 px board.
 export const BADGE_SCALE: Record<PieceKind, number> = {
-  p: 0.34,
-  n: 0.36,
-  b: 0.36,
-  r: 0.36,
-  q: 0.42,
-  k: 0.44,
+  p: 0.029,
+  n: 0.031,
+  b: 0.031,
+  r: 0.031,
+  q: 0.033,
+  k: 0.033,
 };
 
 /** Height above the figure's crown where its badge floats. */
@@ -63,187 +29,20 @@ function canvas2d(): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D 
   return { canvas, ctx };
 }
 
-// --------------------------------------------------------------- plaque shapes
-
-/** Gothic heater crest — the ivory kingdom's shield. */
-function heaterPlate(ctx: CanvasRenderingContext2D): void {
-  ctx.beginPath();
-  ctx.moveTo(16, 20);
-  ctx.quadraticCurveTo(50, 10, 84, 20);
-  ctx.lineTo(84, 52);
-  ctx.quadraticCurveTo(84, 80, 50, 93);
-  ctx.quadraticCurveTo(16, 80, 16, 52);
-  ctx.closePath();
-}
-
-/** Stepped sun disc — the Sun Empire's obsidian medallion. */
-function sunPlate(ctx: CanvasRenderingContext2D): void {
-  const cx = 50;
-  const cy = 51;
-  const outer = 38;
-  const inner = 32;
-  const steps = 12;
-  ctx.beginPath();
-  for (let i = 0; i < steps * 2; i += 1) {
-    const angle = (i / (steps * 2)) * Math.PI * 2 - Math.PI / 2;
-    const radius = i % 2 === 0 ? outer : inner;
-    const x = cx + Math.cos(angle) * radius;
-    const y = cy + Math.sin(angle) * radius;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-}
-
-// ---------------------------------------------------------------- piece glyphs
-
-function pedestal(ctx: CanvasRenderingContext2D, top: number): void {
-  ctx.moveTo(31, top);
-  ctx.lineTo(69, top);
-  ctx.lineTo(75, top + 9);
-  ctx.lineTo(25, top + 9);
-  ctx.closePath();
-}
-
-function pawnGlyph(ctx: CanvasRenderingContext2D): void {
-  ctx.beginPath();
-  ctx.arc(50, 33, 11, 0, Math.PI * 2);
-  ctx.closePath();
-  ctx.moveTo(38, 45);
-  ctx.lineTo(62, 45);
-  ctx.lineTo(59, 52);
-  ctx.lineTo(41, 52);
-  ctx.closePath();
-  ctx.moveTo(42, 52);
-  ctx.quadraticCurveTo(38, 63, 34, 70);
-  ctx.lineTo(66, 70);
-  ctx.quadraticCurveTo(62, 63, 58, 52);
-  ctx.closePath();
-  pedestal(ctx, 70);
-}
-
-function rookGlyph(ctx: CanvasRenderingContext2D): void {
-  ctx.beginPath();
-  ctx.moveTo(29, 24);
-  ctx.lineTo(38, 24);
-  ctx.lineTo(38, 31);
-  ctx.lineTo(45, 31);
-  ctx.lineTo(45, 24);
-  ctx.lineTo(55, 24);
-  ctx.lineTo(55, 31);
-  ctx.lineTo(62, 31);
-  ctx.lineTo(62, 24);
-  ctx.lineTo(71, 24);
-  ctx.lineTo(71, 41);
-  ctx.lineTo(29, 41);
-  ctx.closePath();
-  ctx.moveTo(35, 41);
-  ctx.lineTo(65, 41);
-  ctx.lineTo(62, 69);
-  ctx.lineTo(38, 69);
-  ctx.closePath();
-  pedestal(ctx, 69);
-}
-
-function knightGlyph(ctx: CanvasRenderingContext2D): void {
-  ctx.beginPath();
-  ctx.moveTo(36, 71);
-  ctx.quadraticCurveTo(33, 55, 37, 44);
-  ctx.lineTo(26, 41);
-  ctx.quadraticCurveTo(21, 39, 25, 34);
-  ctx.lineTo(37, 27);
-  ctx.lineTo(38, 15);
-  ctx.lineTo(47, 24);
-  ctx.lineTo(52, 14);
-  ctx.lineTo(58, 25);
-  ctx.quadraticCurveTo(73, 34, 71, 52);
-  ctx.quadraticCurveTo(69, 64, 63, 71);
-  ctx.closePath();
-  pedestal(ctx, 71);
-}
-
-function bishopGlyph(ctx: CanvasRenderingContext2D): void {
-  ctx.beginPath();
-  ctx.arc(50, 17, 5, 0, Math.PI * 2);
-  ctx.closePath();
-  ctx.moveTo(50, 22);
-  ctx.quadraticCurveTo(69, 36, 65, 52);
-  ctx.lineTo(35, 52);
-  ctx.quadraticCurveTo(31, 36, 50, 22);
-  ctx.closePath();
-  ctx.moveTo(36, 54);
-  ctx.lineTo(64, 54);
-  ctx.lineTo(61, 61);
-  ctx.lineTo(39, 61);
-  ctx.closePath();
-  ctx.moveTo(40, 61);
-  ctx.lineTo(60, 61);
-  ctx.lineTo(63, 70);
-  ctx.lineTo(37, 70);
-  ctx.closePath();
-  pedestal(ctx, 70);
-}
-
-function crownGlyph(ctx: CanvasRenderingContext2D, king: boolean): void {
-  ctx.beginPath();
-  if (king) {
-    ctx.moveTo(46, 10);
-    ctx.lineTo(54, 10);
-    ctx.lineTo(54, 16);
-    ctx.lineTo(60, 16);
-    ctx.lineTo(60, 23);
-    ctx.lineTo(54, 23);
-    ctx.lineTo(54, 30);
-    ctx.lineTo(46, 30);
-    ctx.lineTo(46, 23);
-    ctx.lineTo(40, 23);
-    ctx.lineTo(40, 16);
-    ctx.lineTo(46, 16);
-    ctx.closePath();
-    ctx.moveTo(31, 32);
-    ctx.lineTo(69, 32);
-    ctx.lineTo(65, 46);
-    ctx.lineTo(35, 46);
-    ctx.closePath();
-  } else {
-    ctx.moveTo(30, 47);
-    ctx.lineTo(30, 22);
-    ctx.lineTo(40, 36);
-    ctx.lineTo(50, 18);
-    ctx.lineTo(60, 36);
-    ctx.lineTo(70, 22);
-    ctx.lineTo(70, 47);
-    ctx.closePath();
-    for (const [x, y] of [
-      [30, 20],
-      [50, 16],
-      [70, 20],
-    ]) {
-      ctx.moveTo(x + 4, y);
-      ctx.arc(x, y, 4, 0, Math.PI * 2);
-    }
-  }
-  ctx.moveTo(34, 48);
-  ctx.lineTo(66, 48);
-  ctx.lineTo(63, 56);
-  ctx.lineTo(37, 56);
-  ctx.closePath();
-  ctx.moveTo(38, 56);
-  ctx.quadraticCurveTo(35, 64, 33, 70);
-  ctx.lineTo(67, 70);
-  ctx.quadraticCurveTo(65, 64, 62, 56);
-  ctx.closePath();
-  pedestal(ctx, 70);
-}
-
-const GLYPHS: Record<PieceKind, (ctx: CanvasRenderingContext2D) => void> = {
-  p: pawnGlyph,
-  r: rookGlyph,
-  n: knightGlyph,
-  b: bishopGlyph,
-  q: (ctx) => crownGlyph(ctx, false),
-  k: (ctx) => crownGlyph(ctx, true),
+// Bold outlines in a 100 x 100 view box. The bishop's cut and the knight's
+// eye use even-odd fill so their details work on either background.
+const SILHOUETTES: Record<PieceKind, string> = {
+  p: "M50 20a15 15 0 0 1 9 27h6v8h-6q1 10 12 17v6H29v-6q11-7 12-17h-6v-8h6a15 15 0 0 1 9-27Z",
+  r: "M24 24h12v10h8V24h12v10h8V24h12v20l-9 6v16l8 5v7H25v-7l8-5V50l-9-6Z M34 42h32v4H34Z",
+  n: "M25 78v-7l7-4q3-11 16-21L30 54l-8-10 15-15 1-11 11 8 7-9q22 13 15 50l5 4v7Z M39 35a4 4 0 1 0 8 0a4 4 0 1 0-8 0Z",
+  b: "M50 14a6 6 0 0 1 4 11l5 5-15 17 6 5 15-17q13 14-3 23H38q-18-12 8-33a6 6 0 0 1 4-11Z M35 61h30v6l10 5v6H25v-6l10-5Z",
+  q: "M20 31l21 14 9-24 9 24 21-14-13 31H33Z M30 66h40l5 12H25Z M45 21a5 5 0 1 0 10 0a5 5 0 1 0-10 0Z",
+  k: "M45 14h10v8h9v9h-9v10q27-14 22 6l-11 15H34L23 47q-5-20 22-6V31h-9v-9h9Z M32 66h36l7 12H25Z",
 };
+
+function drawRank(ctx: CanvasRenderingContext2D, kind: PieceKind): void {
+  ctx.fill(new Path2D(SILHOUETTES[kind]), "evenodd");
+}
 
 // ------------------------------------------------------------ tactical tokens
 
@@ -350,14 +149,13 @@ export function tacticalTokenTexture(kind: PieceKind, faction: Faction): THREE.C
 
   ctx.save();
   ctx.translate(50, 51);
-  ctx.scale(0.72, 0.72);
+  ctx.scale(0.86, 0.86);
   ctx.translate(-50, -50);
   ctx.shadowColor = faction === "w" ? "rgba(255,255,255,0.45)" : "rgba(0,0,0,0.6)";
   ctx.shadowBlur = 2.5;
   ctx.shadowOffsetY = faction === "w" ? -1 : 1;
   ctx.fillStyle = theme.glyph;
-  GLYPHS[kind](ctx);
-  ctx.fill("nonzero");
+  drawRank(ctx, kind);
   ctx.restore();
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -378,54 +176,21 @@ export function rankBadgeTexture(kind: PieceKind, faction: Faction): THREE.Canva
   const cached = cache.get(key);
   if (cached) return cached;
 
-  const theme = THEMES[faction];
   const { canvas, ctx } = canvas2d();
+  const white = faction === "w";
   ctx.scale(SIZE / 100, SIZE / 100);
-
-  // Halo, so the crest still reads against a bright torch behind it.
-  const halo = ctx.createRadialGradient(50, 50, 6, 50, 50, 50);
-  halo.addColorStop(0, theme.glow);
-  halo.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = halo;
-  ctx.fillRect(0, 0, 100, 100);
-
-  const plate = faction === "w" ? heaterPlate : sunPlate;
-
-  ctx.shadowColor = "rgba(0,0,0,0.75)";
-  ctx.shadowBlur = 6;
-  plate(ctx);
-  ctx.fillStyle = theme.plate;
+  ctx.beginPath();
+  ctx.arc(50, 50, 46.5, 0, Math.PI * 2);
+  ctx.fillStyle = white ? "#fff9e9" : "#101522";
   ctx.fill();
-  ctx.shadowBlur = 0;
-
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = theme.rim;
-  ctx.lineWidth = 3.4;
-  plate(ctx);
+  ctx.strokeStyle = white ? "#121828" : "#ffcd86";
+  ctx.lineWidth = 5;
   ctx.stroke();
-
-  ctx.strokeStyle = theme.inner;
-  ctx.lineWidth = 1.1;
-  ctx.save();
-  ctx.translate(50, faction === "w" ? 51 : 51);
-  ctx.scale(0.87, 0.87);
-  ctx.translate(-50, faction === "w" ? -51 : -51);
-  plate(ctx);
-  ctx.stroke();
-  ctx.restore();
-
-  // The silhouette sits slightly high inside the crest so the pedestal of the
-  // glyph does not collide with the rounded bottom of the plaque.
-  ctx.save();
-  ctx.translate(50, faction === "w" ? 49 : 51);
-  ctx.scale(0.62, 0.62);
+  ctx.fillStyle = white ? "#080f1d" : "#ffffff";
+  ctx.translate(50, 52);
+  ctx.scale(1.1, 1.1);
   ctx.translate(-50, -50);
-  ctx.shadowColor = "rgba(0,0,0,0.6)";
-  ctx.shadowBlur = 3;
-  ctx.fillStyle = theme.glyph;
-  GLYPHS[kind](ctx);
-  ctx.fill("nonzero");
-  ctx.restore();
+  drawRank(ctx, kind);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;

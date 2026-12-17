@@ -199,7 +199,8 @@ export class AudioManager {
   private voiceLoads = new Map<string, Promise<void>>();
   private activeVoices = 0;
   private beds = new Map<BedName, Bed>();
-  private muted = false;
+  private muted = true;
+  private volume = 1;
   private started = false;
   private loading: Promise<void> | null = null;
 
@@ -215,7 +216,7 @@ export class AudioManager {
       if (!Ctor) return;
       this.ctx = new Ctor();
       this.master = this.ctx.createGain();
-      this.master.gain.value = this.muted ? 0 : 1;
+      this.master.gain.value = this.muted ? 0 : this.volume;
       this.master.connect(this.ctx.destination);
       this.bedBus = this.ctx.createGain();
       this.bedBus.gain.value = 1;
@@ -1004,13 +1005,14 @@ export class AudioManager {
     osc.stop(now + 0.3);
   }
 
-  setMuted(muted: boolean): void {
+  setMuted(muted: boolean, volume = this.volume): void {
+    this.volume = Math.max(0, Math.min(volume, 1));
     this.muted = muted;
     if (!this.master || !this.ctx) return;
     const now = this.ctx.currentTime;
     this.master.gain.cancelScheduledValues(now);
     this.master.gain.setValueAtTime(this.master.gain.value, now);
-    this.master.gain.linearRampToValueAtTime(muted ? 0 : 1, now + 0.35);
+    this.master.gain.linearRampToValueAtTime(muted ? 0 : this.volume, now + 0.04);
   }
 
   dispose(): void {

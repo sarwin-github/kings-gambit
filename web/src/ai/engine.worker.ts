@@ -8,7 +8,13 @@ import { Chess, type Move, type Square } from "chess.js";
  * Runs off the main thread so the render loop never stalls.
  */
 
-type Difficulty = "easy" | "medium" | "hard";
+import type { Difficulty } from "../core/types";
+
+const SEARCH_LIMITS = {
+  medium: { budget: 450, maxDepth: 2, quiescence: false },
+  hard: { budget: 1200, maxDepth: 3, quiescence: false },
+  expert: { budget: 3200, maxDepth: 5, quiescence: true },
+};
 
 interface SearchRequest {
   id: number;
@@ -128,7 +134,7 @@ class Search {
 
   private outOfTime(): boolean {
     if (this.aborted) return true;
-    if ((this.nodes & 511) === 0 && performance.now() > this.deadline) {
+    if ((this.nodes & 15) === 0 && performance.now() > this.deadline) {
       this.aborted = true;
     }
     return this.aborted;
@@ -223,10 +229,12 @@ class Search {
   }
 }
 
-function pickEasyMove(fen: string): Move | null {
+function pickEasyMove(fen: string, beginner: boolean): Move | null {
   const chess = new Chess(fen);
   const moves = chess.moves({ verbose: true }) as Move[];
   if (moves.length === 0) return null;
+
+  if (beginner) return moves[Math.floor(Math.random() * moves.length)];
 
   // Random, but grab a hanging piece or deliver mate when it is obvious.
   for (const move of moves) {
@@ -246,8 +254,8 @@ self.onmessage = (event: MessageEvent<SearchRequest>) => {
   const { id, fen, difficulty } = event.data;
 
   try {
-    if (difficulty === "easy") {
-      const move = pickEasyMove(fen);
+    if (difficulty === "beginner" || difficulty === "easy") {
+      const move = pickEasyMove(fen, difficulty === "beginner");
       if (!move) {
         self.postMessage(null);
         return;
@@ -264,10 +272,9 @@ self.onmessage = (event: MessageEvent<SearchRequest>) => {
       return;
     }
 
-    const budget = difficulty === "medium" ? 700 : 3200;
-    const maxDepth = difficulty === "medium" ? 3 : 5;
+    const { budget, maxDepth, quiescence } = SEARCH_LIMITS[difficulty];
     const search = new Search(fen, budget);
-    const result = search.run(maxDepth, difficulty === "hard");
+    const result = search.run(maxDepth, quiescence);
     if (!result) {
       self.postMessage(null);
       return;

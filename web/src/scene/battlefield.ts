@@ -1,3 +1,4 @@
+import { fieldstone } from "./stone";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
@@ -587,8 +588,8 @@ export class Battlefield {
       dummy.position.y += 0.1;
     });
 
-    const rockGeo = this.track(new THREE.IcosahedronGeometry(0.55, 0));
-    const rockMat = this.track(dressProp(new THREE.MeshStandardMaterial({ color: 0x4a4238, roughness: 1 }), stoneSurface(), 0.6));
+    const rockGeo = this.track(fieldstone(0.55, 8));
+    const rockMat = this.track(dressProp(new THREE.MeshStandardMaterial({ color: 0x4a4238, roughness: 1, vertexColors: true }), stoneSurface(), 0.6));
     this.scatter(rockGeo, rockMat, 70, 22, 62, (dummy) => {
       dummy.rotation.set(this.rng() * 3, this.rng() * 3, this.rng() * 3);
       dummy.scale.set(0.5 + this.rng() * 1.6, 0.4 + this.rng() * 0.9, 0.5 + this.rng() * 1.6);

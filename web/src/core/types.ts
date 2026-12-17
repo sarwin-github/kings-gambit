@@ -9,7 +9,8 @@ export type PieceKind = "p" | "n" | "b" | "r" | "q" | "k";
 
 export type SquareId = string;
 
-export type Difficulty = "easy" | "medium" | "hard";
+export const DIFFICULTIES = ["beginner", "easy", "medium", "hard", "expert"] as const;
+export type Difficulty = (typeof DIFFICULTIES)[number];
 
 export type GameMode = "ai" | "hotseat" | "attract" | "demo" | "online";
 

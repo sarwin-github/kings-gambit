@@ -44,14 +44,17 @@ export const QUALITY_SETTINGS: Record<QualityPreset, QualitySettings> = {
     dof: false,
     grade: false,
     smaa: false,
-    msaaSamples: 0,
-    shadows: false,
-    shadowMapSize: 512,
+    // Hardware edge smoothing: small figures shimmered without it.
+    msaaSamples: 4,
+    // One cheap shadow map, fitted tight to the board: without it the
+    // figures stood flat-lit on the squares with only a blob beneath them.
+    shadows: true,
+    shadowMapSize: 1024,
     contactShadows: true,
     lightShafts: false,
     dustCount: 0,
     emberCount: 0,
-    maxPixelRatio: 1,
+    maxPixelRatio: 1.5,
     captureParticles: 18,
     characterAnimations: false,
     troopCount: 60,
@@ -61,13 +64,14 @@ export const QUALITY_SETTINGS: Record<QualityPreset, QualitySettings> = {
     battleProps: false,
   },
   medium: {
-    postFx: true,
-    bloom: true,
+    postFx: false,
+    bloom: false,
     ssao: false,
     dof: false,
-    grade: true,
-    smaa: true,
-    msaaSamples: 0,
+    grade: false,
+    smaa: false,
+    // Hardware edge smoothing: small figures shimmered without it.
+    msaaSamples: 4,
     shadows: true,
     shadowMapSize: 1024,
     contactShadows: true,
@@ -138,7 +142,7 @@ export const QUALITY_ORDER: QualityPreset[] = ["low", "medium", "high", "ultra"]
  * measures real frame times for a few seconds and steps down if needed.
  */
 export function detectQualityPreset(): QualityPreset {
-  if (typeof window === "undefined") return "high";
+  if (typeof window === "undefined") return "low";
   const isTouch = window.matchMedia("(pointer: coarse)").matches;
   const cores = navigator.hardwareConcurrency ?? 4;
   const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 4;
@@ -159,8 +163,22 @@ export function detectQualityPreset(): QualityPreset {
   const strongGpu = /(rtx|radeon rx|apple m[1-9]|geforce gtx 1[06-9]|arc a)/.test(renderer);
 
   if (weakGpu || cores <= 2 || memory <= 2) return "low";
-  if (isTouch) return cores >= 8 && memory >= 6 ? "medium" : "low";
-  if (strongGpu && cores >= 8 && memory >= 8) return "ultra";
-  if (cores >= 6 && memory >= 4) return "high";
-  return "medium";
+  // Full-screen post effects can overwhelm a laptop GPU even with many CPU cores.
+  // Reserve the cinematic presets for an explicit choice in Settings.
+  return !isTouch && strongGpu && cores >= 6 && memory >= 4 ? "medium" : "low";
+}
+
+export const MIN_AUTO_SCALE = 0.9;
+
+/** Keep 1080p crisp, including Windows display scaling, and bound GPU load at 4K. */
+export function boardRatio(width: number, height: number, dpr: number, preset: QualityPreset, scale = 1) {
+  const max = Math.min(dpr, QUALITY_SETTINGS[preset].maxPixelRatio);
+  const budget = preset === "low" ? 1920 * 1080 : preset === "medium" ? 2560 * 1440 : Infinity;
+  const base = Math.min(max, Math.sqrt(budget / Math.max(1, width * height)));
+  return base * Math.max(MIN_AUTO_SCALE, Math.min(1, scale));
+}
+
+export function measuredFps(milliseconds: number[]) {
+  const total = milliseconds.reduce((sum, ms) => sum + ms, 0);
+  return total > 0 ? (1000 * milliseconds.length) / total : 0;
 }

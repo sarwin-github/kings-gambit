@@ -1,10 +1,13 @@
 import { useState } from "react";
 import { Clapperboard, Crown, Globe, Swords, Settings as SettingsIcon, Users } from "lucide-react";
 
-import type { DemoOptions, Difficulty, Faction } from "../core/types";
+import { DIFFICULTIES, type DemoOptions, type Difficulty, type Faction } from "../core/types";
+import { ArmyPicker } from "./ArmyPicker";
+import { initialLineup, type Lineup } from "../core/armies";
 import { Crest } from "./Heraldry";
 
 export interface MatchConfig {
+  armies?: Lineup | null;
   mode: "ai" | "hotseat" | "demo";
   difficulty: Difficulty;
   playerColor: Faction;
@@ -13,6 +16,7 @@ export interface MatchConfig {
 }
 
 interface MainMenuProps {
+  period?: string;
   onStart: (config: MatchConfig) => void;
   /** Opens the online lobby (host / join a hall by code). */
   onPlayOnline: () => void;
@@ -22,10 +26,35 @@ interface MainMenuProps {
 }
 
 const DIFFICULTY_COPY: Record<Difficulty, string> = {
-  easy: "Squire — plays fast and loose",
-  medium: "Knight — thinks three moves deep",
-  hard: "Warlord — full search, no mercy",
+  beginner: "Page picks random legal moves for practice.",
+  easy: "Squire favors captures and spots mate in one.",
+  medium: "Knight considers your reply before moving.",
+  hard: "Warlord looks up to three half-moves ahead.",
+  expert: "Grandmaster searches deeper and follows capture sequences.",
 };
+
+function DifficultyPicker({ value, onChange }: {
+  value: Difficulty;
+  onChange: (level: Difficulty) => void;
+}) {
+  return (
+    <div className="flex flex-wrap justify-center gap-1">
+      {DIFFICULTIES.map(level => (
+        <button
+          key={level}
+          type="button"
+          className="mc-chip grow"
+          style={{ padding: "0.62rem 0.36rem", letterSpacing: "0.06em" }}
+          data-active={value === level}
+          aria-pressed={value === level}
+          onClick={() => onChange(level)}
+        >
+          {level}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 const DEMO_SPEEDS: { label: string; value: number }[] = [
   { label: "0.5×", value: 0.5 },
@@ -41,7 +70,7 @@ const CLOCKS: { label: string; value: number | null }[] = [
   { label: "15 min", value: 15 },
 ];
 
-export function MainMenu({ onStart, onPlayOnline, onOpenSettings, attract, onInteract }: MainMenuProps) {
+export function MainMenu({ period, onStart, onPlayOnline, onOpenSettings, attract, onInteract }: MainMenuProps) {
   const [tab, setTab] = useState<"ai" | "hotseat" | "online" | "demo">("ai");
   const [difficulty, setDifficulty] = useState<Difficulty>("medium");
   const [playerColor, setPlayerColor] = useState<Faction>("w");
@@ -51,19 +80,23 @@ export function MainMenu({ onStart, onPlayOnline, onOpenSettings, attract, onInt
   const [demoSpeed, setDemoSpeed] = useState(1);
   const [demoLoop, setDemoLoop] = useState(true);
 
-  const start = (): void => {
+  const [choosing, setChoosing] = useState(false);
+  const start = (armies?: Lineup | null): void => {
     if (tab === "online") {
       onPlayOnline();
       return;
     }
     onStart({
       mode: tab,
+      armies,
       difficulty,
       playerColor,
       clockMinutes: tab === "demo" ? null : clock,
       demo: tab === "demo" ? { white: demoWhite, black: demoBlack, speed: demoSpeed, autoRematch: demoLoop } : undefined,
     });
   };
+
+  if (choosing) return <ArmyPicker initial={initialLineup} onBack={()=>setChoosing(false)} player={tab==="ai"?playerColor:undefined} onPlay={start}/>;
 
   return (
     <div
@@ -123,19 +156,7 @@ export function MainMenu({ onStart, onPlayOnline, onOpenSettings, attract, onInt
           <div className="mc-fade space-y-5">
             <div>
               <p className="mc-display mb-2 text-[0.62rem] tracking-[0.3em] text-[#a89268]">Opponent</p>
-              <div className="grid grid-cols-3 gap-2">
-                {(["easy", "medium", "hard"] as Difficulty[]).map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    className="mc-chip py-2.5"
-                    data-active={difficulty === level}
-                    onClick={() => setDifficulty(level)}
-                  >
-                    {level}
-                  </button>
-                ))}
-              </div>
+              <DifficultyPicker value={difficulty} onChange={setDifficulty} />
               <p className="mt-2 text-xs italic text-[#9c8b6c]">{DIFFICULTY_COPY[difficulty]}</p>
             </div>
 
@@ -151,7 +172,7 @@ export function MainMenu({ onStart, onPlayOnline, onOpenSettings, attract, onInt
                     onClick={() => setPlayerColor(color)}
                   >
                     <Crest faction={color} size={18} active={playerColor === color} />
-                    {color === "w" ? "Ivory" : "Obsidian"}
+                    {color === "w" ? "White" : "Black"}
                   </button>
                 ))}
               </div>
@@ -179,37 +200,13 @@ export function MainMenu({ onStart, onPlayOnline, onOpenSettings, attract, onInt
             </p>
 
             <div>
-              <p className="mc-display mb-2 text-[0.62rem] tracking-[0.3em] text-[#a89268]">Ivory engine</p>
-              <div className="grid grid-cols-3 gap-2">
-                {(["easy", "medium", "hard"] as Difficulty[]).map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    className="mc-chip py-2.5"
-                    data-active={demoWhite === level}
-                    onClick={() => setDemoWhite(level)}
-                  >
-                    {level}
-                  </button>
-                ))}
-              </div>
+              <p className="mc-display mb-2 text-[0.62rem] tracking-[0.3em] text-[#a89268]">White engine</p>
+              <DifficultyPicker value={demoWhite} onChange={setDemoWhite} />
             </div>
 
             <div>
-              <p className="mc-display mb-2 text-[0.62rem] tracking-[0.3em] text-[#a89268]">Obsidian engine</p>
-              <div className="grid grid-cols-3 gap-2">
-                {(["easy", "medium", "hard"] as Difficulty[]).map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    className="mc-chip py-2.5"
-                    data-active={demoBlack === level}
-                    onClick={() => setDemoBlack(level)}
-                  >
-                    {level}
-                  </button>
-                ))}
-              </div>
+              <p className="mc-display mb-2 text-[0.62rem] tracking-[0.3em] text-[#a89268]">Black engine</p>
+              <DifficultyPicker value={demoBlack} onChange={setDemoBlack} />
             </div>
 
             <div>
@@ -263,14 +260,19 @@ export function MainMenu({ onStart, onPlayOnline, onOpenSettings, attract, onInt
         </div>
 
         <div className="mc-panel-foot shrink-0">
+        {period && tab !== "online" && (
+          <button type="button" className="mc-btn mt-2 flex w-full items-center justify-center gap-2" onClick={() => start(null)}>
+            <Swords size={16} /> Play with {period} figures
+          </button>
+        )}
         <button
           type="button"
           className="mc-btn mc-btn-primary mt-5 flex w-full items-center justify-center gap-2 py-3.5 text-sm"
-          onClick={start}
+          onClick={()=>tab==="online"?start():setChoosing(true)}
         >
           {tab === "demo" ? (
             <>
-              <Clapperboard size={16} /> Roll the showcase
+              <Clapperboard size={16} /> Choose armies
             </>
           ) : tab === "online" ? (
             <>
@@ -278,7 +280,7 @@ export function MainMenu({ onStart, onPlayOnline, onOpenSettings, attract, onInt
             </>
           ) : (
             <>
-              <Crown size={16} /> Take the field
+              <Crown size={16} /> Choose armies
             </>
           )}
         </button>
@@ -294,7 +296,7 @@ export function MainMenu({ onStart, onPlayOnline, onOpenSettings, attract, onInt
       </div>
 
       <p className="mc-menu-hint mt-5 shrink-0 text-[0.68rem] tracking-[0.2em] text-[#7d6f57]">
-        DRAG TO ORBIT · SCROLL TO ZOOM · CLICK A FIGURE TO COMMAND IT
+        DRAG A PIECE TO MOVE · DRAG EMPTY SPACE TO ORBIT · SCROLL TO ZOOM
       </p>
     </div>
   );

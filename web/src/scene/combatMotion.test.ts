@@ -1,0 +1,81 @@
+import { expect, it } from "vitest";
+import { AnimationMixer, Object3D, Scene, Vector3 } from "three";
+import { figure } from "./armyFigures";
+import { bladeTrail, windUpBlast } from "./combatEffects";
+import { TweenManager } from "./tween";
+import { SPELL_LOOK } from "./spells";
+import { bloom } from "./royalSpells";
+import type { EffectsSystem } from "./effects";
+
+it.each(["p", "q", "k"] as const)(
+  "sweeps the %s blade forward during the contact window",
+  (rank) => {
+    const { scene, clips } = figure("templars", "w", rank);
+    const mixer = new AnimationMixer(scene);
+    mixer.clipAction(clips.attack).play();
+    const tip = scene.getObjectByName("BladeTip")!;
+    const contact = rank === "p" ? 0.42 : 0.56;
+    const sample = (t: number) => {
+      mixer.setTime(t);
+      return tip.getWorldPosition(new Vector3());
+    };
+    const rest = sample(0),
+      raised = sample(contact * 0.68),
+      hit = sample(contact),
+      follow = sample(contact + 0.15);
+    expect(Math.abs(hit.x)).toBeLessThan(.13);
+    expect(hit.y).toBeGreaterThan(.45);
+    expect(hit.y).toBeLessThan(.82);
+    expect(raised.distanceTo(hit)).toBeGreaterThan(0.24);
+    expect(hit.z).toBeGreaterThan(rest.z);
+    expect(follow.distanceTo(hit)).toBeGreaterThan(0.11);
+    expect(sample(0.999).distanceTo(rest)).toBeLessThan(0.02);
+  },
+);
+
+it("keeps the charge on the moving staff during release", () => {
+  const { scene, clips } = figure("wizards", "b", "b");
+  const focus = scene.getObjectByName("StaffFocus")!;
+  expect(focus.parent?.name).toBe("ElbowR");
+  const start = focus.getWorldPosition(new Vector3());
+  const mixer = new AnimationMixer(scene);
+  mixer.clipAction(clips.attack).play();
+  mixer.update(0.42);
+  expect(focus.getWorldPosition(new Vector3()).z).toBeGreaterThan(start.z);
+});
+
+it("holds the open flower until the blast is ready and clears all effects", async () => {
+  const scene = new Scene(),
+    clock = new TweenManager(),
+    at = new Vector3();
+  let bursts = 0;
+  const fx = { spawnBurst: () => bursts++ } as unknown as EffectsSystem;
+  const done = bloom(scene, clock, fx, at, true, () =>
+    windUpBlast(scene, clock, at, SPELL_LOOK.w, 1.75),
+  );
+  clock.update(1.04);
+  await Promise.resolve();
+  clock.update(0.46);
+  expect(scene.getObjectByName("Blast buildup")).toBeDefined();
+  expect(bursts).toBe(0);
+  clock.update(0.16);
+  expect(await done).toBe(true);
+  expect(bursts).toBe(1);
+  clock.update(1);
+  await Promise.resolve();
+  expect(scene.children).toHaveLength(0);
+});
+
+it("cancels a buildup and sword trail without a late hit", async () => {
+  const scene = new Scene(),
+    clock = new TweenManager(),
+    tip = new Object3D();
+  new Object3D().add(tip);
+  const charge = windUpBlast(scene, clock, new Vector3(), SPELL_LOOK.b, 1);
+  const slash = bladeTrail(scene, clock, tip, 0.42, false);
+  clock.update(0.33);
+  clock.cancelAll();
+  await slash;
+  expect(await charge).toBe(false);
+  expect(scene.children).toHaveLength(0);
+});
