@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OVERLAY_LAYER } from "./rankBadges";
 import { BokehPass } from "three/examples/jsm/postprocessing/BokehPass.js";
 import { SSAOPass } from "three/examples/jsm/postprocessing/SSAOPass.js";
 import { SMAAPass } from "three/examples/jsm/postprocessing/SMAAPass.js";
@@ -11,6 +12,57 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import type { ArenaLook } from "./arena";
 import { ARENA_LOOKS, DEFAULT_ARENA } from "./arena";
 import { QUALITY_SETTINGS, type QualityPreset } from "./quality";
+
+/**
+ * SSAO draws its normal buffer through one override material for every mesh.
+ * three re-derives that material's program each time the next mesh differs in
+ * kind (skinned after static, instanced, morphed): hundreds of times a frame
+ * across a board of figures, about a millisecond of CPU per frame for
+ * nothing. One normal material per mesh kind keeps every draw on its program.
+ */
+function normalsByVariant(ssao: SSAOPass): void {
+  type Override = (renderer: THREE.WebGLRenderer, material: THREE.Material, target: THREE.WebGLRenderTarget, clearColor?: number, clearAlpha?: number) => void;
+  const pass = ssao as unknown as { _renderOverride: Override; scene: THREE.Scene; camera: THREE.Camera };
+  const base = pass._renderOverride.bind(ssao);
+  const variants = new Map<string, THREE.MeshNormalMaterial>();
+  const meshes: THREE.Mesh[] = [];
+  const materials: (THREE.Material | THREE.Material[])[] = [];
+  const clear = new THREE.Color();
+  const shown = (m: THREE.Material | THREE.Material[]) => Array.isArray(m) ? m.some((x) => x.visible) : m.visible;
+  pass._renderOverride = (renderer, material, target, clearColor, clearAlpha) => {
+    if (material !== ssao.normalMaterial) return base(renderer, material, target, clearColor, clearAlpha);
+    pass.scene.traverseVisible((object) => {
+      const mesh = object as THREE.Mesh;
+      if (!mesh.isMesh || !shown(mesh.material)) return;
+      const inst = mesh as unknown as THREE.InstancedMesh;
+      const morph = mesh.geometry.morphAttributes;
+      const key = `${(mesh as THREE.SkinnedMesh).isSkinnedMesh ? 1 : 0}${inst.isInstancedMesh ? `i${inst.instanceColor ? 1 : 0}${inst.morphTexture ? 1 : 0}` : ""}${(mesh as unknown as THREE.BatchedMesh).isBatchedMesh ? "b" : ""}${morph.position?.length ?? 0}${morph.normal ? "n" : ""}${morph.color ? "c" : ""}`;
+      let variant = variants.get(key);
+      if (!variant) variants.set(key, (variant = ssao.normalMaterial.clone()));
+      meshes.push(mesh);
+      materials.push(mesh.material);
+      mesh.material = variant;
+    });
+    renderer.getClearColor(clear);
+    const alpha = renderer.getClearAlpha();
+    const autoClear = renderer.autoClear;
+    try {
+      renderer.setRenderTarget(target);
+      renderer.autoClear = false;
+      renderer.setClearColor(clearColor ?? 0x7777ff);
+      renderer.setClearAlpha(clearAlpha ?? 1);
+      renderer.clear();
+      renderer.render(pass.scene, pass.camera);
+    } finally {
+      for (let i = 0; i < meshes.length; i++) meshes[i].material = materials[i];
+      meshes.length = 0;
+      materials.length = 0;
+      renderer.autoClear = autoClear;
+      renderer.setClearColor(clear);
+      renderer.setClearAlpha(alpha);
+    }
+  };
+}
 
 /**
  * Warm/cool medieval grade: lifted blacks, split-toned highlights and shadows,
@@ -130,6 +182,7 @@ export class PostFX {
       ssao.kernelRadius = 0.35;
       ssao.minDistance = 0.0015;
       ssao.maxDistance = 0.12;
+      normalsByVariant(ssao);
       composer.addPass(ssao);
       this.ssaoPass = ssao;
     }
@@ -193,7 +246,8 @@ export class PostFX {
   private pushGrade(): void {
     if (!this.gradePass) return;
     const uniforms = this.gradePass.uniforms as unknown as Record<string, { value: number }>;
-    uniforms.uVignette.value = this.grade.vignette;
+    // Softer than the maps were staged with: the corners went near black.
+    uniforms.uVignette.value = this.grade.vignette * 0.65;
     uniforms.uGrain.value = this.grade.grain;
     uniforms.uLift.value = this.grade.lift;
     uniforms.uStrength.value = this.grade.strength;
@@ -236,13 +290,56 @@ export class PostFX {
     }
     if (this.composer) {
       try {
+        // The crests skip the composer: bloom and the grade made them glow.
+        this.camera.layers.disable(OVERLAY_LAYER);
         this.composer.render(delta);
+        this.renderOverlay();
         return;
       } catch (error) {
         this.forceDirect(`composer error (${String(error)})`);
       }
     }
+    this.camera.layers.enable(OVERLAY_LAYER);
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /**
+   * Draws only the overlay layer (the floating crests) over the finished
+   * frame on the canvas: no clear, no background, no shadow-map refresh.
+   */
+  /** Lights also on the overlay layer (see renderOverlay), rescanned now and then. */
+  private overlayLightScan = 0;
+
+  private renderOverlay(): void {
+    const renderer = this.renderer;
+    // A pass that collected no lights changed the light state's version, and
+    // so every lit material re-derived its program on the next frame's main
+    // pass. Lights seen on the overlay layer too keep that state unchanged.
+    if (this.overlayLightScan-- <= 0) {
+      this.overlayLightScan = 30;
+      this.scene.traverse((object) => { if ((object as THREE.Light).isLight) object.layers.enable(OVERLAY_LAYER); });
+    }
+    const shadows = renderer.shadowMap;
+    const autoClear = renderer.autoClear;
+    const autoUpdate = shadows.autoUpdate;
+    const needsUpdate = shadows.needsUpdate;
+    const background = this.scene.background;
+    const mask = this.camera.layers.mask;
+    renderer.autoClear = false;
+    shadows.autoUpdate = false;
+    shadows.needsUpdate = false;
+    this.scene.background = null;
+    this.camera.layers.set(OVERLAY_LAYER);
+    try {
+      renderer.setRenderTarget(null);
+      renderer.render(this.scene, this.camera);
+    } finally {
+      this.camera.layers.mask = mask;
+      this.scene.background = background;
+      renderer.autoClear = autoClear;
+      shadows.autoUpdate = autoUpdate;
+      shadows.needsUpdate = needsUpdate;
+    }
   }
 
   dispose(): void {

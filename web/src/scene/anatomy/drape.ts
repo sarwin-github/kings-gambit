@@ -41,6 +41,7 @@ export interface Mantle {
   neckline: T.Vector3[];
   /** Where a clasp sits at the front of the neck, on the cloth surface. */
   clasp: T.Vector3;
+  surface: (angle: number, drop: number, inset: number) => T.Vector3;
 }
 
 /** The wizards' capelet (figureDetails cowl), shared with the hood that
@@ -58,7 +59,7 @@ export const WIZARD_CAPELET = {
   folds: 0.018,
 };
 
-type Shape = Required<Pick<MantleOptions, "neck" | "shoulder" | "chest" | "dropFront" | "dropSide" | "dropBack" | "slope">> & { y: number };
+type Shape = Required<Pick<MantleOptions, "neck" | "shoulder" | "chest" | "dropFront" | "dropSide" | "dropBack" | "slope" | "square">> & { y: number };
 const shapeOf = (o: MantleOptions): Shape => ({
   y: o.y,
   neck: o.neck ?? 0.056,
@@ -67,6 +68,7 @@ const shapeOf = (o: MantleOptions): Shape => ({
   dropFront: o.dropFront ?? 0.1,
   dropSide: o.dropSide ?? 0.12,
   dropBack: o.dropBack ?? 0.11,
+  square: o.square ?? 0,
   slope: o.slope ?? 0.022,
 });
 // Of the cloth's run, the share that rolls over the shoulder; the rest hangs.
@@ -84,7 +86,7 @@ function section(o: Shape, a: number) {
   const c = Math.cos(a), s = Math.sin(a);
   const reach = 1 / Math.sqrt((s * s) / (o.shoulder * o.shoulder) + (c * c) / (o.chest * o.chest));
   const drop = (c > 0 ? o.dropFront * c * c : o.dropBack * c * c) + (o.dropSide + o.slope) * s * s;
-  const lean = (c > 0 ? 0.22 : 0.3) * c * c + 0.45 * s * s;
+  const lean = (c > 0 ? 0.22 : 0.3) * c * c + (0.45 - 0.16 * o.square) * s * s;
   return { c, s, span: reach - o.neck, drop, lean };
 }
 /** The arc: run `u` (0..1) from the neck over the shoulder, as radius and drop. */
@@ -93,7 +95,8 @@ function arc(o: Shape, sec: ReturnType<typeof section>, u: number) {
   const along = sec.span * Math.sin(th);
   const linear = Math.min(sec.lean * sec.span, sec.drop * ARC * 0.9);
   const round = sec.drop * ARC - linear;
-  return { r: o.neck + along, y: o.y - linear * Math.sin(th) - round * (1 - Math.cos(th)) };
+  const lift = 0.01 * o.square * sec.s ** 2 * Math.sin(Math.PI * u) ** 2;
+  return { r: o.neck + along, y: o.y + lift - linear * Math.sin(th) - round * (1 - Math.cos(th)) };
 }
 /** Height of the capelet's outer surface above (x, z), folds ignored. */
 export function mantleHeight(opts: MantleOptions, x: number, z: number) {
@@ -123,7 +126,7 @@ export function insideMantle(opts: MantleOptions, x: number, y: number, z: numbe
     // Below the hem the cloak may widen again, but only gradually, as cloth
     // falls away from the shoulder blades: no shelf under the capelet's edge.
     const atHem = o.neck + sec.span - (0.004 + 0.01 * sec.s * sec.s) - 0.75 * foldDepth - 0.0045 - margin;
-    return atHem + 0.03 + 0.35 * (hemY - y);
+    return atHem + 0.25 * (hemY - y);
   } else if (y >= arcEnd) {
     let lo = 0, hi = 1;
     for (let k = 0; k < 24; k++) {
@@ -149,7 +152,9 @@ export function mantleDrop(opts: MantleOptions, a: number) {
  * cut a little fuller and longer, so the cloak hangs from under it. */
 export const wizardCapelet = (y: number, cloaked: boolean, queen = false): MantleOptions => ({
   ...WIZARD_CAPELET,
-  ...(cloaked ? { shoulder: 0.212, chest: 0.146, dropSide: 0.17, dropBack: 0.16, dropFront: 0.13 } : {}),
+  // The cloth follows the rounded shoulder cap, then hangs from the arm.
+  ...(!queen ? { square: 1, shoulder: 0.221, chest: 0.144, slope: 0.012, folds: 0.013 } : {}),
+  ...(cloaked ? { shoulder: 0.229, chest: 0.15, dropSide: 0.158, dropBack: 0.16, dropFront: 0.13 } : {}),
   // The queen's is cut short in front, so it rests above the bust.
   ...(queen ? { dropFront: 0.085, chest: 0.128 } : {}),
   y,
@@ -211,6 +216,8 @@ export function mantle(o: MantleOptions): Mantle {
     // (Vertex colour cannot carry a true weave at this density: a soft mottle.)
     const weave = 0.025 * Math.sin(37 * a + 5 * Math.sin(9 * t + seed)) * Math.sin(13 * t + 7 * a);
     shade = Math.min(1.06, Math.max(0.62, 1 - 0.22 * trough + weave - 0.08 * gather / 0.0035 * (1 - f)));
+    // Contact shade where the hood and collar rest on the shoulders.
+    if (o.square) shade *= 0.77 + 0.23 * T.MathUtils.smoothstep(t, 0.13, 0.63);
     return new T.Vector3(r * s, y, 0.008 + r * c);
   };
 
@@ -240,5 +247,5 @@ export function mantle(o: MantleOptions): Mantle {
   const hem = Array.from({ length: n }, (_, i) => point((i / n) * Math.PI * 2, 1, thickness * 0.5));
   const neckline = Array.from({ length: n }, (_, i) => point((i / n) * Math.PI * 2, 0, 0));
   const clasp = point(0, 0.2, -0.003);
-  return { outer, lining, hem, neckline, clasp };
+  return { outer, lining, hem, neckline, clasp, surface: point };
 }

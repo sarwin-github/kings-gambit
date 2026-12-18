@@ -1,6 +1,7 @@
 import * as T from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { PieceKind } from "../../core/types";
+import { glowMatcap } from "./wizardSurfaces";
 
 /**
  * Props held in the wizards' free hand (the left, ElbowL), raised in a ward:
@@ -20,7 +21,7 @@ import type { PieceKind } from "../../core/types";
  */
 
 /** The free hand in ElbowL's frame: its centre, fingertip and the forearm axis. */
-function measureHand(scene: T.Object3D) {
+export function measureHand(scene: T.Object3D) {
   const robes = scene.getObjectByName("robes") as T.SkinnedMesh | undefined;
   if (!robes?.isSkinnedMesh) return null;
   const bones = robes.skeleton.bones;
@@ -53,7 +54,7 @@ type Hand = NonNullable<ReturnType<typeof measureHand>>;
 // Directions in ElbowL's frame, measured in the idle ward pose (armyRig
 // stance): the palm's facing (toward the head, the hand half open), the
 // world's up and the figure's forward.
-const PALM = new T.Vector3(-0.755, 0.639, 0.15).normalize();
+export const PALM = new T.Vector3(-0.755, 0.639, 0.15).normalize();
 const UP = new T.Vector3(0.276, 0.859, 0.432).normalize();
 const FORWARD = new T.Vector3(-0.117, -0.416, 0.902).normalize();
 
@@ -82,7 +83,7 @@ function prop(mesh: T.Mesh, name: string, shadow: boolean) {
  * surface roughened, the tongues pinched toward their tips.
  */
 function flameShell(radius: number, lick: number, rough: number, seed: number) {
-  const g = new T.SphereGeometry(radius, 24, 16);
+  const g = new T.SphereGeometry(radius, 30, 20);
   const p = g.getAttribute("position");
   const v = new T.Vector3(),
     dir = new T.Vector3(),
@@ -127,10 +128,14 @@ function fireball(hand: Hand, white: boolean) {
   ];
   shells.forEach(([radius, color, opacity, lick, rough, seed], k) => {
     const solid = opacity >= 1;
-    const material = new T.MeshBasicMaterial({
+    // Lit by facing (glowMatcap): the core is a hot ball dimming to its rim,
+    // the flame shells fade out toward their edges, so the tongues are soft
+    // and overlap like fire, and the wide glow has no rings.
+    const material = new T.MeshMatcapMaterial({
       color,
+      matcap: glowMatcap(solid ? 0.35 : k >= 5 ? 2.6 : 1.1),
       transparent: !solid,
-      opacity,
+      opacity: solid ? 1 : Math.min(1, opacity * (k >= 5 ? 1.7 : 1.35)),
       blending: solid ? T.NormalBlending : T.AdditiveBlending,
       depthWrite: solid,
       toneMapped: false,
@@ -146,25 +151,88 @@ function fireball(hand: Hand, white: boolean) {
 
 // ---- Rook: floating pebbles ------------------------------------------------
 
-/** A rough, low-poly stone: a squashed polyhedron with knocked-in corners. */
-function pebble(size: number, seed: number) {
-  const g = new T.IcosahedronGeometry(1, 0);
+/** Smooth 3D value noise for the stones (deterministic). */
+function noise3(x: number, y: number, z: number) {
+  const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+  const fx = x - ix, fy = y - iy, fz = z - iz;
+  const s = (t: number) => t * t * (3 - 2 * t);
+  const h = (i: number, j: number, k: number) => hash((ix + i) * 157 + (iy + j) * 113 + (iz + k) * 271);
+  const l = (a: number, b: number, t: number) => a + (b - a) * t;
+  const u = s(fx), v = s(fy), w = s(fz);
+  return l(
+    l(l(h(0, 0, 0), h(1, 0, 0), u), l(h(0, 1, 0), h(1, 1, 0), u), v),
+    l(l(h(0, 0, 1), h(1, 0, 1), u), l(h(0, 1, 1), h(1, 1, 1), u), v),
+    w,
+  );
+}
+
+/**
+ * A weathered stone: a lumpy, noise-swollen ball cut by a few flat fracture
+ * planes, so it reads as broken rock, worn soft at the edges (`crystal`:
+ * fewer, sharper cuts and flat facets). Vertex colours: grain speckle,
+ * darker in hollows and paler on the worn high spots, and a few flecks.
+ */
+function pebble(size: number, seed: number, rgb: [number, number, number], crystal = false) {
+  let g: T.BufferGeometry = new T.IcosahedronGeometry(1, crystal ? 1 : 2);
+  g.deleteAttribute("normal");
+  g.deleteAttribute("uv");
+  g = mergeVertices(g);
   const p = g.getAttribute("position");
-  // Unindexed: push shared corners alike so the stone stays closed.
-  const push = new Map<string, number>();
+  const v = new T.Vector3();
+  const cuts: [T.Vector3, number][] = [];
+  for (let c = 0; c < (crystal ? 7 : 4); c++) {
+    const n = new T.Vector3(hash(seed * 7 + c) - 0.5, hash(seed * 11 + c) - 0.5, hash(seed * 13 + c) - 0.5).normalize();
+    cuts.push([n, (crystal ? 0.62 : 0.72) + 0.2 * hash(seed * 17 + c)]);
+  }
+  const swell = new Float32Array(p.count);
   for (let i = 0; i < p.count; i++) {
-    const k = `${p.getX(i).toFixed(3)},${p.getY(i).toFixed(3)},${p.getZ(i).toFixed(3)}`;
-    if (!push.has(k)) push.set(k, 0.72 + 0.5 * hash(seed * 17 + push.size));
-    const s = push.get(k)!;
-    p.setXYZ(i, p.getX(i) * s, p.getY(i) * s, p.getZ(i) * s);
+    v.fromBufferAttribute(p, i);
+    const n = noise3(v.x * 1.6 + seed, v.y * 1.6, v.z * 1.6) * 0.6 + noise3(v.x * 4 + seed, v.y * 4, v.z * 4) * 0.3
+      + noise3(v.x * 9, v.y * 9 + seed, v.z * 9) * 0.1;
+    // Plus a fine pitting octave, so the surface is not modelling clay.
+    v.multiplyScalar(crystal ? 1 : 0.78 + 0.42 * n + 0.05 * (noise3(v.x * 14, v.y * 14, v.z * 14 + seed) - 0.5));
+    for (const [cn, d] of cuts) {
+      const over = v.dot(cn) - d;
+      if (over > 0) v.addScaledVector(cn, -over);
+    }
+    swell[i] = v.length();
+    p.setXYZ(i, v.x, v.y, v.z);
   }
   g.scale(size * (0.9 + 0.4 * hash(seed + 1)), size * (0.6 + 0.3 * hash(seed + 2)), size * (0.8 + 0.4 * hash(seed + 3)));
   g.rotateX(hash(seed + 4) * Math.PI);
   g.rotateY(hash(seed + 5) * Math.PI * 2);
   g.rotateZ(hash(seed + 6) * Math.PI);
+  if (crystal) g = g.toNonIndexed();
   g.computeVertexNormals();
+  const q = g.getAttribute("position");
+  const colors = new Float32Array(q.count * 3);
+  let lo = Infinity, hi = -Infinity;
+  for (const s of swell) (lo = Math.min(lo, s)), (hi = Math.max(hi, s));
+  for (let i = 0; i < q.count; i++) {
+    v.fromBufferAttribute(q, i).multiplyScalar(1 / size);
+    // At the stones' vertex density only broad marks carry: mottling,
+    // sedimentary bands that wander, a few dark flecks, dirt in hollows and
+    // paler, worn high spots.
+    const grain = noise3(v.x * 9 + seed, v.y * 9, v.z * 9);
+    const fleck = T.MathUtils.smoothstep(noise3(v.x * 11, v.y * 11 + seed, v.z * 11), 0.72, 0.84);
+    const mottle = noise3(v.x * 3.5, v.y * 3.5, v.z * 3.5 + seed);
+    const band = 0.5 + 0.5 * Math.sin((v.x * 0.5 + v.y * 0.8 + v.z * 0.3) * 7 + seed + 4 * mottle);
+    const high = T.MathUtils.smoothstep(v.length(), 0.75, 1.05);
+    const k = (0.5 + 0.3 * grain + 0.35 * mottle + 0.18 * band * (crystal ? 0 : 1)) * (0.7 + 0.4 * high) * (1 - 0.45 * fleck);
+    colors[3 * i] = rgb[0] * k;
+    colors[3 * i + 1] = rgb[1] * k;
+    colors[3 * i + 2] = rgb[2] * k * (1 + 0.06 * (mottle - 0.5));
+  }
+  g.setAttribute("color", new T.BufferAttribute(colors, 3));
   return g;
 }
+
+/** Linear albedo of the three stone looks: grey-brown, dark, and teal crystal. */
+const STONE: ((white: boolean) => [number, number, number])[] = [
+  (white) => (white ? [0.26, 0.22, 0.17] : [0.17, 0.15, 0.12]),
+  (white) => (white ? [0.12, 0.1, 0.08] : [0.08, 0.065, 0.055]),
+  () => [0.04, 0.13, 0.1],
+];
 
 function pebbles(hand: Hand, white: boolean) {
   // A loose ring over the palm, level with the ground in the idle pose.
@@ -184,7 +252,8 @@ function pebbles(hand: Hand, white: boolean) {
   ];
   const groups: T.BufferGeometry[][] = [[], [], []];
   stones.forEach(([angle, ring, height, size], k) => {
-    const g = pebble(size, k * 7 + 3);
+    const look = k === 1 || k === 6 ? 2 : k % 3 === 2 ? 1 : 0;
+    const g = pebble(size, k * 7 + 3, STONE[look](white), look === 2);
     const at = centre
       .clone()
       .addScaledVector(a, Math.cos(angle) * ring)
@@ -201,12 +270,13 @@ function pebbles(hand: Hand, white: boolean) {
     g.translate(at.x, at.y, at.z);
     // Mostly grey-brown stone, a darker one or two, and two with the
     // green-teal glint of the crystal on his staff.
-    groups[k === 1 || k === 6 ? 2 : k % 3 === 2 ? 1 : 0].push(g);
+    groups[look].push(g);
   });
+  // Colour lives in the stones' vertex colours (pebble()).
   const looks = [
-    new T.MeshStandardMaterial({ color: white ? 0x8a7d6c : 0x6e6458, roughness: 0.95, flatShading: true }),
-    new T.MeshStandardMaterial({ color: white ? 0x5e5246 : 0x4a4038, roughness: 0.92, flatShading: true }),
-    new T.MeshStandardMaterial({ color: 0x5f7a66, emissive: 0x1f8a74, emissiveIntensity: 0.35, roughness: 0.6, flatShading: true }),
+    new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.93 }),
+    new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }),
+    new T.MeshStandardMaterial({ vertexColors: true, emissive: 0x1f8a74, emissiveIntensity: 0.3, roughness: 0.35 }),
   ];
   looks[2].userData.ownGlow = true;
   groups.forEach((parts, k) => {

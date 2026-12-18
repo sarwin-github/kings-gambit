@@ -1,16 +1,30 @@
 import * as T from "three";
 import type { PieceKind } from "../core/types";
 import type { Army } from "../core/armies";
+import { heaveClip } from "./boulderThrow";
+import { spikeCallClip, vineCallClip, wallCallClip } from "./summonClips";
+import { CANDLE_CARRY } from "./anatomy/candle";
 
 export function combatClip(army: Army, rank: PieceKind, impact: number) {
+  // The monster rook heaves a boulder overhead and hurls it (boulderThrow).
+  if (army === "monsters" && rank === "r") return heaveClip();
+  // The rest of the monster court summons from its own square (summonClips):
+  // the knight calls spikes down from the sky, the bishop vines up from the
+  // earth, and the king claps two spiked walls shut on the condemned.
+  if (army === "monsters" && rank === "n") return spikeCallClip();
+  if (army === "monsters" && rank === "b") return vineCallClip();
+  if (army === "monsters" && rank === "k") return wallCallClip();
   const mage = army === "wizards";
   const sword =
     army === "templars" && (rank === "p" || rank === "q" || rank === "k");
   const hook = army === "templars" && rank === "r";
   const kneel = mage && rank === "k";
   const stomp = mage && rank === "p";
+  const tome = mage && rank === "n";
   const flip = army === "monsters" && rank === "p";
   if (!mage && !sword && !hook && !flip) return null;
+  // The Templar pawn cuts twice and the queen stabs twice: own clips and timing.
+  if (army === "templars" && (rank === "p" || rank === "q")) return doubleStrike(rank);
   // Wind up, settle, accelerate into contact, carry through and return to guard.
   const t = [
     0,
@@ -89,6 +103,31 @@ export function combatClip(army: Army, rank: PieceKind, impact: number) {
     pose("ElbowL.rotation[x]", [0, 0.6, 1.18, 1.24, 1.05, 0.98, 0.96, 0.32, 0]);
     pose("ArmR.rotation[x]", [0, -0.2, -0.35, -0.3, 0.2, 0.28, 0.2, 0.05, 0]);
     pose("ArmR.rotation[z]", [0, -0.1, -0.18, -0.2, -0.3, -0.26, -0.18, -0.05, 0]);
+  } else if (tome) {
+    // The knight calls the lightning (wizardLightning): he bows over the open
+    // tome, then lifts it high toward the victim on the upturned palm and
+    // raises the staff to the sky as the bolt falls. Starts and ends on his
+    // stance (armyRig), so the book never snaps off the palm.
+    const from = (rest: number, keys: number[]) => keys.map((v) => rest + v);
+    // The tome arm, as a blend from the stance to the raised pose: a little
+    // drawn in for the wind-up, held high through the strike, then lowered.
+    const lift = [0, -0.08, -0.12, 0.45, 1, 1.03, 0.96, 0.25, 0];
+    const raise = (path: string, rest: number, high: number) => pose(path, lift.map((f) => rest + f * (high - rest)));
+    raise("ArmL.rotation[x]", 0.232, -0.9);
+    raise("ArmL.rotation[y]", -0.411, -0.75);
+    raise("ArmL.rotation[z]", 0.033, 0.2);
+    raise("ElbowL.rotation[x]", -0.217, 0.8);
+    raise("ElbowL.rotation[y]", -0.381, 0);
+    raise("ElbowL.rotation[z]", -0.936, -1.5);
+    pose("Torso.rotation[x]", from(0.09, [0, 0.06, 0.1, 0.06, -0.1, -0.12, -0.1, -0.03, 0]));
+    pose("Torso.rotation[y]", from(0.12, [0, -0.04, -0.08, -0.08, -0.16, -0.17, -0.14, -0.04, 0]));
+    // Head bowed to the page, then thrown up to watch the sky answer.
+    pose("Head.rotation[x]", from(-0.08, [0, 0.12, 0.22, 0.14, -0.14, -0.16, -0.12, -0.03, 0]));
+    pose("Head.rotation[y]", from(-0.1, [0, 0, 0, 0.04, 0.12, 0.13, 0.1, 0.03, 0]));
+    // The staff rises upright (shoulder forward, elbow folding by as much).
+    pose("ArmR.rotation[x]", from(0.24, [0, -0.15, -0.35, -0.6, -1.05, -1.1, -1, -0.28, 0]));
+    pose("ElbowR.rotation[x]", from(-0.04, [0, 0.12, 0.3, 0.5, 0.9, 0.95, 0.86, 0.24, 0]));
+    pose("ArmR.rotation[z]", from(-0.05, [0, 0, 0, 0, 0, 0, 0, 0, 0]));
   } else if (mage) {
     // The staff is carried by the negative-X arm. The free palm leads the release.
     pose(
@@ -173,4 +212,60 @@ export function combatClip(army: Army, rank: PieceKind, impact: number) {
     );
   }
   return new T.AnimationClip("attack", 1, tracks);
+}
+
+/**
+ * Two blows in one clip. The pawn: a forehand cut across the body, then a
+ * backhand back the other way, the weight following each. The queen: two quick
+ * dagger thrusts with a short draw back between them. The killing blow is the
+ * second; the clip names both (userData, read by PieceView.playAttack) and its
+ * own playing length, longer than a single blow's.
+ */
+function doubleStrike(rank: "p" | "q") {
+  const tracks: T.KeyframeTrack[] = [];
+  const cut = rank === "p";
+  // rest | wind | drive | HIT 1 | through | gather | drive | HIT 2 | through | hold | return | rest
+  const times = cut
+    ? [0, 0.12, 0.2, 0.27, 0.34, 0.42, 0.5, 0.58, 0.65, 0.74, 0.88, 1]
+    : [0, 0.14, 0.22, 0.28, 0.36, 0.44, 0.52, 0.6, 0.68, 0.8, 0.9, 1];
+  const pose = (path: string, values: number[]) =>
+    tracks.push(new T.NumberKeyframeTrack(path, times, values, T.InterpolateSmooth));
+  if (cut) {
+    // Sword in the +X hand: up and out on the sword side, across to the shield
+    // side (hit), gathered there, then back across the other way (the kill).
+    pose("Torso.rotation[y]", [0, 0.38, 0.24, -0.34, -0.48, -0.52, -0.44, -0.18, 0.3, 0.36, 0.08, 0]);
+    pose("Torso.rotation[x]", [0, -0.11, -0.06, 0.18, 0.2, 0.12, 0.1, 0.2, 0.18, 0.12, 0.02, 0]);
+    pose("Torso.rotation[z]", [0, -0.09, -0.05, 0.08, 0.1, 0.1, 0.08, 0, -0.08, -0.1, -0.02, 0]);
+    pose("Head.rotation[y]", [0, -0.27, -0.18, 0.3, 0.4, 0.42, 0.38, 0.05, -0.25, -0.3, -0.06, 0]);
+    pose("ArmL.rotation[x]", [0, -0.86, -0.8, -0.52, -0.5, -0.78, -0.72, -0.62, -0.5, -0.42, -0.1, 0]);
+    pose("ArmL.rotation[z]", [0, 0.72, 0.57, 0.04, -0.1, -0.16, -0.12, 0.04, 0.5, 0.68, 0.15, 0]);
+    pose("ElbowL.rotation[x]", [0, 0.14, 0.46, 1.14, 1.4, 1.45, 1.38, 1.12, 0.45, 0.32, 0.15, 0]);
+    pose("ElbowL.rotation[y]", [0, 0.24, 0.12, -0.23, -0.33, -0.36, -0.3, 0, 0.25, 0.3, 0.06, 0]);
+    // The shield arm counters each cut.
+    pose("ArmR.rotation[x]", [0, -0.29, -0.24, 0.12, 0.18, 0.12, 0.08, -0.06, -0.2, -0.22, -0.05, 0]);
+    pose("ArmR.rotation[z]", [0, -0.19, -0.2, -0.24, -0.21, -0.24, -0.22, -0.18, -0.16, -0.15, -0.04, 0]);
+  } else {
+    // Dagger in the +X hand, overhand: raised high, driven down and forward
+    // into the chest, raised again, driven in again and twisted.
+    pose("Torso.rotation[y]", [0, -0.12, -0.08, -0.2, -0.22, -0.1, -0.08, -0.24, -0.28, -0.1, -0.02, 0]);
+    pose("Torso.rotation[x]", [0, -0.08, 0.05, 0.2, 0.2, -0.04, 0.1, 0.26, 0.26, 0.1, 0.02, 0]);
+    pose("Head.rotation[y]", [0, 0.1, 0.08, 0.15, 0.15, 0.1, 0.08, 0.18, 0.2, 0.08, 0.02, 0]);
+    // Raised beside the head (out to the side, clear of the face and veil).
+    pose("ArmL.rotation[x]", [0, -2, -1.4, -0.75, -0.72, -1.9, -1.35, -0.75, -0.72, -0.4, -0.1, 0]);
+    pose("ArmL.rotation[z]", [0, 0.3, 0.1, -0.15, -0.15, 0.28, 0.08, -0.15, -0.15, -0.05, 0, 0]);
+    pose("ElbowL.rotation[x]", [0, 0.6, 1.1, 1.6, 1.55, 0.6, 1.1, 1.65, 1.6, 0.8, 0.2, 0]);
+    pose("ElbowL.rotation[y]", [0, -0.4, -0.35, -0.3, -0.3, -0.4, -0.35, -0.3, -0.35, -0.15, 0, 0]);
+    // The candle stays carried before her (the idle's bend, anatomy/candle),
+    // drawn up and out to her side as each thrust goes in, so the dish never
+    // drops to the hip where the dagger hand drives (without a track the arm
+    // fell back to its bind pose there, the dish beside the dagger's hilt).
+    const { arm, elbow } = CANDLE_CARRY;
+    pose("ArmR.rotation[x]", [arm, arm - 0.04, arm - 0.03, arm - 0.08, arm - 0.08, arm - 0.04, arm - 0.03, arm - 0.08, arm - 0.08, arm - 0.04, arm, arm]);
+    pose("ArmR.rotation[z]", [0, -0.06, -0.05, -0.13, -0.13, -0.07, -0.06, -0.13, -0.13, -0.06, -0.01, 0]);
+    pose("ElbowR.rotation[x]", [elbow, elbow - 0.03, elbow - 0.02, elbow - 0.06, elbow - 0.06, elbow - 0.03, elbow - 0.02, elbow - 0.06, elbow - 0.06, elbow - 0.03, elbow, elbow]);
+  }
+  const clip = new T.AnimationClip("attack", 1, tracks);
+  // The backhand kills as the edge crosses the body, just before its key.
+  clip.userData = { impact: cut ? 0.555 : times[7], hits: [times[3]], seconds: cut ? 1.5 : 1.8 };
+  return clip;
 }

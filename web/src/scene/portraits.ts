@@ -30,6 +30,111 @@ function texture(id: Portrait, repaint?: () => void) {
   }
   return map;
 }
+/**
+ * The Templar king's copy of the sage atlas, repainted where it fails him:
+ * - the crown of his head, painted as a white fan of tan feathered strokes
+ *   that read as gold leaf from above, becomes the same speckled grey as the
+ *   hair round the back and sides (its fine strand detail kept, the broad
+ *   tan strokes taken out);
+ * - magenta and violet fringes at the island edges (behind the ears, along
+ *   the beard and cheek) go to their own grey.
+ * The scalp is found from the mesh: every triangle above the brow band and
+ * behind the forehead is rasterised into a mask in texture space.
+ */
+let kingMap: T.Texture | null = null;
+function kingTexture(geo: T.BufferGeometry, repaint?: () => void) {
+  if (typeof document === "undefined") return null;
+  const base = texture("sage");
+  if (!base) return null;
+  if (!kingMap) {
+    const canvas = document.createElement("canvas");
+    // No image until it is painted: uploaded blank first, the GPU copy kept
+    // the blank canvas's size and the head drew black.
+    const map = (kingMap = new T.Texture());
+    map.colorSpace = T.SRGBColorSpace;
+    map.flipY = false;
+    map.anisotropy = 4;
+    Object.assign(map, { __shared: true });
+    const p = geo.getAttribute("position"), uv = geo.getAttribute("uv"), index = Array.from(geo.index!.array);
+    const paint = () => {
+      const image = base.image as CanvasImageSource & { width: number; height: number };
+      const W = image.width, H = image.height;
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(image, 0, 0);
+      const img = ctx.getImageData(0, 0, W, H), d = img.data;
+      const mask = document.createElement("canvas");
+      mask.width = W;
+      mask.height = H;
+      const mc = mask.getContext("2d")!;
+      mc.fillStyle = mc.strokeStyle = "#fff";
+      mc.lineWidth = 3;
+      mc.lineJoin = "round";
+      for (let t = 0; t < index.length; t += 3) {
+        const ids = index.slice(t, t + 3);
+        const cy = ids.reduce((s, i) => s + p.getY(i), 0) / 3, cz = ids.reduce((s, i) => s + p.getZ(i), 0) / 3;
+        if (cy < 0.165 || cz > 0.075) continue;
+        mc.beginPath();
+        ids.forEach((i, k) => (k ? mc.lineTo : mc.moveTo).call(mc, uv.getX(i) * W, uv.getY(i) * H));
+        mc.closePath();
+        mc.fill();
+        mc.stroke();
+      }
+      const m = mc.getImageData(0, 0, W, H).data;
+      // Luminance, and its local mean (a box blur): the scalp keeps only the
+      // difference, its fine strands, about a grey of its own.
+      const L = new Float32Array(W * H);
+      for (let i = 0; i < W * H; i++) L[i] = (0.3 * d[4 * i] + 0.59 * d[4 * i + 1] + 0.11 * d[4 * i + 2]) / 255;
+      const R = 9, row = new Float32Array(W * H), mean = new Float32Array(W * H);
+      const at = (a: Float32Array, x: number, y: number) => a[Math.min(H - 1, Math.max(0, y)) * W + Math.min(W - 1, Math.max(0, x))];
+      for (let y = 0; y < H; y++) {
+        let s = 0;
+        for (let x = -R; x <= R; x++) s += at(L, x, y);
+        for (let x = 0; x < W; x++) {
+          row[y * W + x] = s / (2 * R + 1);
+          s += at(L, x + R + 1, y) - at(L, x - R, y);
+        }
+      }
+      for (let x = 0; x < W; x++) {
+        let s = 0;
+        for (let y = -R; y <= R; y++) s += at(row, x, y);
+        for (let y = 0; y < H; y++) {
+          mean[y * W + x] = s / (2 * R + 1);
+          s += at(row, x, y + R + 1) - at(row, x, y - R);
+        }
+      }
+      let seed = 7;
+      const noise = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) - 0.5;
+      const tint = [1.02, 1, 0.96];
+      for (let i = 0; i < W * H; i++) {
+        const r = d[4 * i] / 255, g = d[4 * i + 1] / 255, b = d[4 * i + 2] / 255;
+        let out: number[] | null = null;
+        if (b > g + 0.02 && r > g + 0.03) out = [L[i] * 1.02, L[i], L[i] * 0.97];
+        // Skin inside the mask (the hairline's islands reach onto the brow)
+        // keeps its colour: it is redder than any of the hair's tans.
+        const w = (m[4 * i] / 255) * (1 - T.MathUtils.smoothstep(r - g, 0.06, 0.14));
+        if (w > 0) {
+          const grey = T.MathUtils.clamp(0.5 + 1.3 * (L[i] - mean[i]) + 0.24 * noise(), 0.05, 1);
+          const from = out ?? [r, g, b];
+          out = from.map((v, j) => v * (1 - w) + grey * tint[j] * w);
+        }
+        if (out) for (let j = 0; j < 3; j++) d[4 * i + j] = out[j] * 255;
+      }
+      ctx.putImageData(img, 0, 0);
+      map.image = canvas;
+      map.needsUpdate = true;
+    };
+    if (base.image) paint();
+    else {
+      // Painted as the atlas arrives, ahead of the figure's own repaint.
+      if (!listeners.has("sage")) listeners.set("sage", new Set());
+      listeners.get("sage")!.add(paint);
+    }
+  }
+  texture("sage", repaint);
+  return kingMap;
+}
 function decode(data: string) {
   return Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0)).buffer;
 }
@@ -69,7 +174,7 @@ export function addPortrait(
     geo.setIndex(keep);
   }
   const mat = new T.MeshStandardMaterial({
-    map: texture(id, repaint),
+    map: !mage && rank === "k" ? kingTexture(geo, repaint) : texture(id, repaint),
     roughness: 0.82,
     metalness: 0,
     side: T.DoubleSide,
@@ -243,7 +348,9 @@ export function dress(
       // The queen wears a gown skirt and a veil instead of the knight's cape;
       // the pawn wears the rook's shoulder-hung mantle (templar.ts), since
       // the scan's cape stood off his mail coat like a pack.
-      if ((rank === "q" || rank === "p") && (cloth(a) || cloth(b) || cloth(c))) continue;
+      // The knight too: the scan's cape began mid-back in a ragged shelf
+      // and never reached his shoulders.
+      if ((rank === "q" || rank === "p" || rank === "n") && (cloth(a) || cloth(b) || cloth(c))) continue;
       keep.push(a, b, c);
     }
     geo.setIndex(keep);
@@ -442,11 +549,62 @@ export function dress(
     // Only the boots and greaves remain under the gown. Reject triangles
     // crossing the waist too, including the old floating shoulder fragments.
     const raw = geo.index!.array, keep: number[] = [];
+    // The fauld's tassets go too: above the knee, the plates hanging between
+    // the thighs, and from mid-thigh up those standing out in front of them
+    // (one rode the right thigh and came through the gown's front in her
+    // stride; the thigh itself stays within 0.105 of the axis).
+    const knee = 0.24, thigh = 0.28;
     for (let j = 0; j < raw.length; j += 3) {
-      if (Math.max(p.getY(raw[j]), p.getY(raw[j + 1]), p.getY(raw[j + 2])) > 0.57) continue;
-      keep.push(raw[j], raw[j + 1], raw[j + 2]);
+      const tri = [raw[j], raw[j + 1], raw[j + 2]];
+      if (Math.max(...tri.map((v) => p.getY(v))) > 0.57) continue;
+      const x = tri.reduce((s, v) => s + p.getX(v), 0) / 3, y = tri.reduce((s, v) => s + p.getY(v), 0) / 3;
+      if (y > knee && Math.abs(x) < 0.035) continue;
+      if (y > thigh && Math.max(...tri.map((v) => p.getZ(v))) > 0.105) continue;
+      keep.push(...tri);
     }
     geo.setIndex(keep);
+  }
+  if (!mage && (rank === "p" || rank === "n")) {
+    // The scan's pauldrons are a heap of loose leaf scales with no edge or
+    // overlap order; templar.ts gives these two a lathed spaulder instead.
+    // Drop every triangle centred on the shoulder (measured in the lab:
+    // outboard of the collar, above the armpit), leaving cuirass and arm.
+    const raw = geo.index!.array, keep: number[] = [];
+    for (let j = 0; j < raw.length; j += 3) {
+      const tri = [raw[j], raw[j + 1], raw[j + 2]];
+      const ax = tri.reduce((s, v) => s + Math.abs(p.getX(v)), 0) / 3,
+        ay = tri.reduce((s, v) => s + p.getY(v), 0) / 3;
+      if ((ay > 0.85 && ax > 0.1) || (ay > 0.8 && ax > 0.13)) continue;
+      keep.push(...tri);
+    }
+    // Then the scan's loose shards: once its duplicated vertices are welded
+    // by position the suit is one piece (about 11,500 triangles); the rest
+    // are slivers of under 50 (measured in the lab) that stood off the
+    // cuirass, under the spaulders and along the back as pale or dark flecks.
+    const parent = Int32Array.from({ length: p.count }, (_, i) => i);
+    const root = (i: number) => {
+      while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+      return i;
+    };
+    const join = (a: number, b: number) => {
+      a = root(a);
+      b = root(b);
+      if (a !== b) parent[b] = a;
+    };
+    const at = new Map<string, number>();
+    for (const v of keep) {
+      const k = `${Math.round(p.getX(v) * 1e4)},${Math.round(p.getY(v) * 1e4)},${Math.round(p.getZ(v) * 1e4)}`;
+      const first = at.get(k);
+      if (first === undefined) at.set(k, v);
+      else join(first, v);
+    }
+    for (let j = 0; j < keep.length; j += 3) {
+      join(keep[j], keep[j + 1]);
+      join(keep[j], keep[j + 2]);
+    }
+    const size = new Map<number, number>();
+    for (let j = 0; j < keep.length; j += 3) size.set(root(keep[j]), (size.get(root(keep[j])) ?? 0) + 1);
+    geo.setIndex(keep.filter((_, j) => size.get(root(keep[j - (j % 3)]))! >= 200));
   }
   // The knight's cape is wool, not steel: it gets its own matte mesh, so it
   // stops sharing the plate's gloss and metal reflections.
@@ -531,17 +689,31 @@ function bodice(y: number) {
     rx: 0.093 + 0.047 * rise,
     rz: 0.094 - 0.004 * rise,
     cz: 0.033 - 0.015 * rise,
-    fullness: 0.036 * Math.exp(-(((y - 0.787) / 0.064) ** 2)),
+    exponent: 2.6 - 0.43 * rise,
   };
+}
+
+// The fabric bridges the sternum and rolls back into the ribs at the sides.
+// Use the same surface for the dress, centre panel, piping and embroidery.
+function bodiceDrape(x: number, y: number, uz: number) {
+  if (uz <= 0) return 0;
+  // A fitted upper slope with tension carrying the cloth down toward the belt.
+  const smooth = T.MathUtils.smoothstep;
+  const side = (dx: number) => Math.exp(-((dx / 0.049) ** 2));
+  const span = side(x - 0.055) + side(x + 0.055);
+  const height = 0.069 + 0.018 * smooth(y, 0.765, 0.844);
+  const arc = Math.exp(-(((y - 0.81) / height) ** 2));
+  const drape = 0.016 * smooth(y, 0.63, 0.78) * (1 - smooth(y, 0.815, 0.91));
+  return (drape + arc * (0.009 + 0.041 * span)) * uz;
 }
 
 export function surcoatPanel() {
   const smooth = T.MathUtils.smoothstep;
   const half = (y: number) => 0.054 + 0.033 * smooth(y, 0.62, 0.81);
   const sample = (x: number, y: number) => {
-    const { rx, rz, cz, fullness } = bodice(y);
-    const uz = Math.max(0, 1 - Math.abs(x / rx) ** 3.6) ** (1 / 3.6);
-    return cz + rz * uz + fullness * uz ** 5;
+    const { rx, rz, cz, exponent } = bodice(y);
+    const uz = Math.max(0, 1 - Math.abs(x / rx) ** exponent) ** (1 / exponent);
+    return cz + rz * uz + bodiceDrape(x, y, uz);
   };
   const surface = (t: number, y: number, lift: number) => {
     const x = t * half(y);
@@ -640,11 +812,16 @@ function neckcloth(g: T.BufferGeometry) {
   const pos: number[] = [], idx: number[] = [];
   const last = new Float32Array(cols + 1);
   rows.forEach((y, j) => {
+    // The neck's reach round this row, eased along it: taken raw from the
+    // scan's few vertices the band's top edge ran ragged.
+    let reach = Array.from({ length: cols + 1 }, (_, i) => radius(-arc + (2 * arc * i) / cols, y) || last[i] || 0.06);
+    for (let pass = 0; pass < 3; pass++)
+      reach = reach.map((r, i) => Math.max(r, (reach[Math.max(0, i - 1)] + 2 * r + reach[Math.min(cols, i + 1)]) / 4));
     for (let i = 0; i <= cols; i++) {
       const a = -arc + (2 * arc * i) / cols;
       // Hug the neck, with a fold at the top edge; the band's ends taper
       // into the beard.
-      let r = radius(a, y) || last[i] || 0.06;
+      let r = reach[i];
       last[i] = r;
       const top = j === rows.length - 1;
       r += top ? 0.0005 : 0.0045 + 0.0012 * Math.sin(9 * a + j);
@@ -664,6 +841,55 @@ function neckcloth(g: T.BufferGeometry) {
   const mesh = new T.Mesh(cloth, linen);
   mesh.name = "NeckCloth";
   return mesh;
+}
+
+/**
+ * The open edge under the Templar king's beard (the scan's cut, pulled
+ * forward by neckline) ran in a sawtooth: its points alternately high and
+ * low, so the beard ended in a row of jagged teeth with the shirt's red and
+ * pink showing on them. Relax the front of that edge along itself, every
+ * copy of a point (the scan splits them at texture seams) moving together.
+ */
+function smoothBeardTip(g: T.BufferGeometry) {
+  const p = g.getAttribute("position"), index = g.index!.array;
+  const key = (i: number) => `${Math.round(p.getX(i) * 1e5)},${Math.round(p.getY(i) * 1e5)},${Math.round(p.getZ(i) * 1e5)}`;
+  const first = new Map<string, number>(), weld = new Int32Array(p.count);
+  const copies = new Map<number, number[]>();
+  for (let i = 0; i < p.count; i++) {
+    const k = key(i);
+    if (!first.has(k)) first.set(k, i);
+    weld[i] = first.get(k)!;
+    const list = copies.get(weld[i]);
+    if (list) list.push(i);
+    else copies.set(weld[i], [i]);
+  }
+  // Edges used by one triangle only are the open edge.
+  const uses = new Map<string, number>();
+  for (let t = 0; t < index.length; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const a = weld[index[t + e]], b = weld[index[t + ((e + 1) % 3)]];
+      const k = a < b ? `${a}_${b}` : `${b}_${a}`;
+      uses.set(k, (uses.get(k) ?? 0) + 1);
+    }
+  const next = new Map<number, number[]>();
+  for (const [k, n] of uses) {
+    if (n !== 1) continue;
+    const [a, b] = k.split("_").map(Number);
+    for (const [u, w] of [[a, b], [b, a]]) {
+      const list = next.get(u);
+      if (list) list.push(w);
+      else next.set(u, [w]);
+    }
+  }
+  // Only the front, under the beard: the nape's edge sits in the collar.
+  const edge = [...next.keys()].filter((v) => p.getZ(v) > 0 && next.get(v)!.length === 2);
+  for (let pass = 0; pass < 8; pass++) {
+    const moved = edge.map((v) => {
+      const [a, b] = next.get(v)!;
+      return [0, 1, 2].map((c) => 0.5 * p.getComponent(v, c) + 0.25 * (p.getComponent(a, c) + p.getComponent(b, c)));
+    });
+    edge.forEach((v, j) => copies.get(v)!.forEach((i) => p.setXYZ(i, moved[j][0], moved[j][1], moved[j][2])));
+  }
 }
 
 // Measure the neckline and the circlet from the same local origin as the jaw.
@@ -720,6 +946,7 @@ function neckline(face: T.Mesh, queen: boolean, king: boolean, mage: boolean) {
     // raw band: wrap the nape in a linen neckcloth, tucked into the collar.
     // It rides on the head; gradeTemplars dyes it to the king's side.
     face.add(neckcloth(g));
+    smoothBeardTip(g);
   }
 
   if (!queen && !king) return;
@@ -734,9 +961,35 @@ function neckline(face: T.Mesh, queen: boolean, king: boolean, mage: boolean) {
   const v: number[] = [],
     tris: number[] = [];
   const count = 96;
+  // The Templar king's crown sits on his hair all round: at the back of the
+  // head the hair stands out past the band's oval (to 1.09 of it), and the
+  // band sank into it. Measure the head's reach round the band's height in
+  // each direction and let the band out to clear it.
+  const seat = (() => {
+    if (!king || mage) return () => 1;
+    const bins = 48, reach = new Float32Array(bins);
+    for (const i of new Set(Array.from(g.index!.array))) {
+      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+      const a = Math.atan2(x, z + 0.011), h = 0.173 + 0.009 * Math.cos(a);
+      if (y < h - 0.004 || y > h + 0.04) continue;
+      const k = Math.floor(((a + Math.PI) / (2 * Math.PI)) * bins) % bins;
+      reach[k] = Math.max(reach[k], Math.hypot(x / 0.079, (z + 0.011) / 0.102));
+    }
+    // Its widest within a bin either side, then eased round the ring.
+    const wide = reach.map((_, k) => Math.max(reach[(k + bins - 1) % bins], reach[k], reach[(k + 1) % bins]));
+    const soft = wide.map((_, k) => (wide[(k + bins - 1) % bins] + 2 * wide[k] + wide[(k + 1) % bins]) / 4);
+    return (a: number) => {
+      const f = (((a + Math.PI) / (2 * Math.PI)) * bins - 0.5 + bins) % bins;
+      const k = Math.floor(f), t = f - k;
+      const r = soft[k] * (1 - t) + soft[(k + 1) % bins] * t;
+      // The inner face (0.914 of the oval) clears the hair by a few millimetres.
+      return Math.max(1, (r + 0.04) / 0.914);
+    };
+  })();
   for (let i = 0; i <= count; i++) {
     const a = (i * 2 * Math.PI) / count,
-      front = Math.max(0, Math.cos(a));
+      front = Math.max(0, Math.cos(a)),
+      out = seat(a);
     const h =
       (queen ? 0.188 : 0.173) +
       0.009 * Math.cos(a) -
@@ -755,9 +1008,9 @@ function neckline(face: T.Mesh, queen: boolean, king: boolean, mage: boolean) {
       [0, 1],
     ]) {
       v.push(
-        Math.sin(a) * (queen ? 0.098 : 0.079) * r,
+        Math.sin(a) * (queen ? 0.098 : 0.079) * r * out,
         h + dh,
-        Math.cos(a) * (queen ? 0.119 : 0.102) * r - (queen ? 0.002 : 0.011),
+        Math.cos(a) * (queen ? 0.119 : 0.102) * r * out - (queen ? 0.002 : 0.011),
       );
       const n = v.length / 3 - 1;
       if (i && n % 7) tris.push(n - 8, n - 1, n, n - 8, n, n - 7);
@@ -767,15 +1020,19 @@ function neckline(face: T.Mesh, queen: boolean, king: boolean, mage: boolean) {
   crown.setAttribute("position", new T.Float32BufferAttribute(v, 3));
   crown.setIndex(tris);
   crown.computeVertexNormals();
-  face.add(new T.Mesh(crown, gold));
+  const circlet = new T.Mesh(crown, gold);
+  // Named so the queen's veil (anatomy/queenVeil) can seat it on the cloth.
+  circlet.name = "Crown";
+  face.add(circlet);
   const gem = new T.MeshStandardMaterial({
     color: mage ? 0x86649c : 0xa12925,
     roughness: 0.21,
   });
   gem.userData.portrait = true;
   const jewel = new T.Mesh(new T.OctahedronGeometry(0.016), gem);
-  jewel.position.set(0, queen ? 0.203 : 0.205, queen ? 0.124 : 0.097);
+  jewel.position.set(0, queen ? 0.203 : 0.205, queen ? 0.124 : 0.108 * seat(0) - 0.011);
   jewel.scale.set(0.86, 1.33, 0.63);
+  jewel.name = "CrownJewel";
   face.add(jewel);
 }
 
@@ -853,7 +1110,7 @@ function ladySkirt(body: T.SkinnedMesh, white: boolean) {
       const u = (((a - centre(t)) % TAU) + TAU) % TAU, span = wrapAt(t) - centre(t);
       lap = 0.0045 * smooth(t, 0.02, 0.05) * smooth(u, 0, 0.1) * (1 - smooth(u, span - 0.025, span + 0.005));
     }
-    const e = 2 / (t < 0 ? 3.6 : T.MathUtils.lerp(2.6, 2.1, d));
+    const e = 2 / (t < 0 ? profile.exponent : T.MathUtils.lerp(2.6, 2.1, d));
     const sa = Math.sin(a), ca = Math.cos(a);
     const ux = Math.sign(sa) * Math.abs(sa) ** e, uz = Math.sign(ca) * Math.abs(ca) ** e;
     // Ease over the front of the thighs so a striding knee stays under the cloth.
@@ -873,7 +1130,7 @@ function ladySkirt(body: T.SkinnedMesh, white: boolean) {
     const sway = 0.012 * d * d;
     // Above the waist the bodice centres on the ribcage, hugging the back.
     const cz = t < 0 ? profile.cz : 0.033 + 0.02 * d * d;
-    return new T.Vector3((rx + out) * ux + sway, y, cz + (rz + out + ease + train) * uz + (t < 0 ? profile.fullness * Math.max(0, uz) ** 5 : 0));
+    return new T.Vector3((rx + out) * ux + sway, y, cz + (rz + out + ease + train) * uz + (t < 0 ? bodiceDrape(rx * ux, yb, uz) : 0));
   };
   const sheet = (inset: number, flip: boolean, from = start, to = 1, count = rows, open = true) => {
     const pos: number[] = [], idx: number[] = [];
@@ -1012,24 +1269,28 @@ function ladySkirt(body: T.SkinnedMesh, white: boolean) {
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i);
     const t = (top - y) / (top - hem);
+    // The waist and hips ride the torso, as the bodice and the body under
+    // them do: on the (never moving) hips bone the gown stood upright as a
+    // hollow cone while she fell back in death.
     if (t < 0) {
-      // The back bodice rides the ribcage, blending into the hips at the waist.
-      const up = smooth(-t, 0, 0.16);
-      skin.set([torso, hips, 0, 0], 4 * i);
-      weight.set([up, 1 - up, 0, 0], 4 * i);
+      skin.set([torso, 0, 0, 0], 4 * i);
+      weight.set([1, 0, 0, 0], 4 * i);
       continue;
     }
-    const leg = 0.94 * smooth(t, 0.1, 0.7);
+    // From just under the belt the cloth hangs from the thighs (their hinge
+    // is right there, so a stride barely pulls at it), so it stays over
+    // them whatever the waist does.
+    const leg = 0.94 * smooth(t, 0.02, 0.4);
     const share = 0.5 + 0.5 * T.MathUtils.clamp(x / 0.09, -1, 1);
     // Below the knee, part of the nearer leg's pull comes from the shin, so a
     // bent knee carries the hem back with the calf.
     const shin = 0.5 * smooth(t, 0.55, 0.85);
     const l = leg * share, r = leg * (1 - share);
     if (share >= 0.5) {
-      skin.set([hips, left, right, kneeL], 4 * i);
+      skin.set([torso, left, right, kneeL], 4 * i);
       weight.set([1 - leg, l * (1 - shin), r, l * shin], 4 * i);
     } else {
-      skin.set([hips, left, right, kneeR], 4 * i);
+      skin.set([torso, left, right, kneeR], 4 * i);
       weight.set([1 - leg, l, r * (1 - shin), r * shin], 4 * i);
     }
   }

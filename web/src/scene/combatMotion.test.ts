@@ -7,14 +7,14 @@ import { SPELL_LOOK } from "./spells";
 import { bloom } from "./royalSpells";
 import type { EffectsSystem } from "./effects";
 
-it.each(["p", "q", "k"] as const)(
+it.each(["k"] as const)(
   "sweeps the %s blade forward during the contact window",
   (rank) => {
     const { scene, clips } = figure("templars", "w", rank);
     const mixer = new AnimationMixer(scene);
     mixer.clipAction(clips.attack).play();
     const tip = scene.getObjectByName("BladeTip")!;
-    const contact = rank === "p" ? 0.42 : 0.56;
+    const contact = 0.56;
     const sample = (t: number) => {
       mixer.setTime(t);
       return tip.getWorldPosition(new Vector3());
@@ -31,6 +31,37 @@ it.each(["p", "q", "k"] as const)(
     expect(follow.distanceTo(hit)).toBeGreaterThan(0.11);
     expect(sample(0.999).distanceTo(rest)).toBeLessThan(0.02);
   },
+);
+
+it.each(["p", "q"] as const)(
+  "lands the Templar %s's two blows forward at the body, the second one the kill",
+  (rank) => {
+    const { scene, clips } = figure("templars", "b", rank);
+    const { impact, hits, seconds } = clips.attack.userData as { impact: number; hits: number[]; seconds: number };
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toBeLessThan(impact - 0.2);
+    expect(seconds).toBeGreaterThan(1.2);
+    const mixer = new AnimationMixer(scene);
+    mixer.clipAction(clips.attack).play();
+    const tip = scene.getObjectByName("BladeTip")!;
+    const sample = (t: number) => {
+      mixer.setTime(t);
+      return tip.getWorldPosition(new Vector3());
+    };
+    const rest = sample(0);
+    for (const contact of [hits[0], impact]) {
+      const hit = sample(contact);
+      expect(Math.abs(hit.x)).toBeLessThan(0.13);
+      expect(hit.y).toBeGreaterThan(0.45);
+      expect(hit.y).toBeLessThan(0.82);
+      expect(hit.z).toBeGreaterThan(rest.z + 0.1);
+    }
+    // Between the blows the weapon is drawn well away and comes in again.
+    const between = sample((hits[0] + impact) / 2);
+    expect(between.distanceTo(sample(impact))).toBeGreaterThan(0.2);
+    expect(sample(0.999).distanceTo(rest)).toBeLessThan(0.02);
+  },
+  30000,
 );
 
 it("keeps the charge on the moving staff during release", () => {

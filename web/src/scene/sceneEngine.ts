@@ -12,11 +12,19 @@ import { JungleOverlay } from "./jungle";
 import { BOARD_TOP, BoardView, type HighlightKind, TILE, squareToWorld, worldToSquare } from "./board";
 import { CastleHall, buildEnvironmentMap, disposeEnvironment } from "./environment";
 import { EffectsSystem, ShakeSystem } from "./effects";
-import { FACTION_ACCENT, PieceFactory, PieceView, type ClipName, type TemplateKey } from "./pieces";
+import { IMPACT_LOOKS, ImpactKit, impactStyleFor } from "./impactFx";
+import { FACTION_ACCENT, PieceFactory, PieceView, setPieceGlowGain, type ClipName, type TemplateKey } from "./pieces";
+
 import { PostFX } from "./postfx";
 import { SpellSparks, windUpBlast, bladeTrail } from "./combatEffects";
-import { throwSpear, meteorShower, bloom, flamingArrow, poisonCut, fallingSword, holyLight, crimsonBeam, venomDrip, venomThroes, toxicPool, flippedSlab, rockfall } from "./royalSpells";
-import { CaptureBlood } from "./captureBlood";
+import { throwSpear, meteorShower, METEOR_DURATION, bloom, flamingArrow, poisonCut, fallingSword, holyLight, venomDrip, venomThroes, toxicPool, flippedSlab, rockfall } from "./royalSpells";
+import { lightningStrike, tomePoint } from "./wizardLightning";
+import { boulderThrow, HEAVE } from "./boulderThrow";
+import { fallingSpikes } from "./fallingSpikes";
+import { rootVines } from "./rootVines";
+import { spikeWalls } from "./spikeWalls";
+import { VINE_CALL } from "./summonClips";
+import { CaptureBlood, fluidFor } from "./captureBlood";
 import { floorSpikes } from "./floorSpikes";
 import { handSpears, type PoseHook } from "./handSpears";
 import { boardRatio, measuredFps, MIN_AUTO_SCALE, QUALITY_SETTINGS, type QualityPreset } from "./quality";
@@ -36,6 +44,19 @@ import {
 import { rng } from "../core/rng";
 import { Ease, type Easing, TweenManager, wait } from "./tween";
 import { keepShaderPrograms } from "./shaderCache";
+import { rehearseEffects } from "./effectRehearsal";
+
+/**
+ * In-game light on top of each map's staging: the maps were balanced as
+ * moody stills and read too dark across a whole game. Exposure lifts the
+ * lit side; the environment (sky and bounce) lifts the shadow side without
+ * washing the white squares out.
+ */
+const GAME_EXPOSURE = 1.18;
+const GAME_FILL = 1.5;
+
+/** Piece aura strength under post-processing, where bloom amplifies it. */
+const POST_GLOW_GAIN = 0.35;
 
 export type CameraPreset = "white" | "black" | "top" | "cinematic";
 
@@ -290,6 +311,14 @@ const STRIKES: Record<PieceKind, StrikeProfile> = {
   },
 };
 
+/**
+ * How much a kill weighs, by rank (impactFx): the victim's worth, plus a share
+ * of the killer's. It decides how hard the booms hit and whether the floor
+ * answers with a third.
+ */
+const KILL_WEIGHT: Record<PieceKind, number> = { p: 0.8, n: 1.05, b: 1.05, r: 1.25, q: 1.5, k: 1.6 };
+const DOWN = new THREE.Vector3(0, -1, 0);
+
 /** How much fire a caster throws, and what it does when it lands. */
 interface SpellProfile {
   /** Degrees of lens punch-in held over the beat. */
@@ -366,12 +395,23 @@ export class SceneEngine {
    */
   private spellLights: SpellLightPool;
   private shake = new ShakeSystem();
+  /** The weight under every kill: hit-stop, layered booms, sparks, chips (impactFx). */
+  private impact: ImpactKit;
+  /** The capture being played ends the game: its booms are the biggest. */
+  private finale = false;
+  /** Stops the danger rumble under a wind-up. */
+  private rumbleStop: (() => void) | null = null;
   private tweens = new TweenManager();
   private factory = new PieceFactory();
   private lineup?: Lineup;
   setArmies(lineup?: Lineup) {
     this.lineup = lineup;
     this.factory.setArmies(lineup);
+  }
+
+  /** Sculpts a line-up's figures ahead of setArmies, yielding between them. */
+  prepareArmies(lineup: Lineup): Promise<void> {
+    return this.factory.prepareArmies(lineup);
   }
 
   private palette(color: Faction) {
@@ -439,6 +479,8 @@ export class SceneEngine {
   } = { ran: false, ms: 0, programsBefore: 0, programsAfter: 0, compiled: 0 };
   private frameId = 0;
   private running = false;
+  /** True while load() waits on the piece factory (see load()). */
+  private holdFrames = false;
   private disposed = false;
   private frameErrors = 0;
   /**
@@ -550,8 +592,12 @@ export class SceneEngine {
     // Battle effects would otherwise recompile their shaders on every capture.
     keepShaderPrograms(this.renderer);
     this.renderer.shadowMap.enabled = settings.shadows;
-    // Soft-edged shadows: a hard PCF edge read as a cut-out under the figures.
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // PCF: three.js retired PCFSoftShadowMap and swaps it for PCFShadowMap
+    // (already soft-filtered) on the first shadow render. Asking for the soft
+    // type left every program compiled before that frame keyed to the old
+    // type, so the boot's whole shader warm-up was rebuilt, blocking, on the
+    // first real frame: 10 s on a cold shader cache.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = look.exposure;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -587,6 +633,8 @@ export class SceneEngine {
     this.scene.add(this.board.group);
     this.board.applyArena(look);
     this.scene.add(this.effects.group,this.blood.group);
+    this.impact = new ImpactKit({ tile: TILE, particles: settings.captureParticles, bloom: settings.bloom });
+    this.scene.add(this.impact.group);
     // Three slots: the gathering fire, the killing bolt and a judgement column
     // can all be alight at once. Anything beyond that goes unlit rather than
     // growing the set. Presets without post-processing stay entirely unlit.
@@ -608,6 +656,7 @@ export class SceneEngine {
     this.postfx.setGrade(look.grade);
     this.postfx.setBloom(look.bloom);
     this.postfx.setPreset(preset);
+    setPieceGlowGain(this.postfx.enabled ? POST_GLOW_GAIN : 1);
     // NO-POST BASELINE GATE: the scene must read with the whole composer off.
     if (this.review.noPost) this.postfx.forceDirect("no-post baseline gate");
 
@@ -1184,12 +1233,27 @@ export class SceneEngine {
   // ---------------------------------------------------------------- lifecycle
 
   async load(): Promise<void> {
-    await this.factory.load((done, total) => this.callbacks.onLoadProgress(done / total));
+    // The factory may wait a moment on the figure cache (figureCache.ts).
+    // Frames drawn meanwhile are hidden by the loading screen, and their
+    // first-use shader compiles only delayed the board: hold them. (Not for
+    // the era rosters, whose sculpts download for longer.)
+    this.holdFrames = !!this.lineup;
+    try {
+      await this.factory.load((done, total) => this.callbacks.onLoadProgress(done / total));
+    } finally {
+      this.holdFrames = false;
+    }
     if (this.disposed) return;
     this.rebuildPieces();
+    // The board's programs build on the driver's parallel compiler first,
+    // frames held, the page answering: compiled inside one prewarm they
+    // blocked for 13 s on a cold shader cache (every launch after an update)
+    // and Chrome offered to kill the page.
+    await this.compileBoardAsync();
+    if (this.disposed) return;
     // Every permutation the standing board needs is compiled here, while
     // the loading screen is still covering the canvas.
-    this.prewarmShaders();
+    this.prewarmShaders(true);
     this.callbacks.onReady();
     // The rigs and their stances are in; the strikes, deaths and strides come
     // down behind the game so the first move never waits on seventy GLBs.
@@ -1229,6 +1293,7 @@ export class SceneEngine {
     const loop = (): void => {
       if (!this.running) return;
       this.frameId = requestAnimationFrame(loop);
+      if (this.holdFrames) return;
       try {
         this.frame();
       } catch (error) {
@@ -1261,22 +1326,27 @@ export class SceneEngine {
     // the declared window and the visual performance of that window can never
     // drift apart. It holds no timers of its own: if this loop stops, the beat
     // stops with it and the controller watchdog is what ends the turn.
-    this.beat?.advance(delta);
+    // Hit-stop (impactFx): on the frame a kill lands the fight itself all but
+    // stops for a beat - figures, tweens, debris - while the camera, the hall
+    // and the flashes keep wall time.
+    const sim = delta * this.impact.clock(delta);
+    this.beat?.advance(sim);
 
-    this.tweens.update(delta);
+    this.tweens.update(sim);
     this.hall.update(delta);
     this.battlefield.update(delta, this.camera);
     this.jungle.update(delta, this.camera);
     this.board.update(delta);
-    this.effects.update(delta);
-    this.blood.update(delta);
+    this.effects.update(sim, delta);
+    this.blood.update(sim);
+    this.impact.update(sim, delta);
     this.shake.update(delta);
 
-    for (const piece of this.pieces.values()) piece.update(delta, this.elapsed);
-    for (const piece of this.motion) piece.update(delta, this.elapsed);
-    for (const piece of this.captured) piece.update(delta, this.elapsed);
-    for (const piece of this.promotionViews) piece.update(delta, this.elapsed);
-    for (const hook of this.poseHooks) hook(delta);
+    for (const piece of this.pieces.values()) piece.update(sim, this.elapsed);
+    for (const piece of this.motion) piece.update(sim, this.elapsed);
+    for (const piece of this.captured) piece.update(sim, this.elapsed);
+    for (const piece of this.promotionViews) piece.update(sim, this.elapsed);
+    for (const hook of this.poseHooks) hook(sim);
 
     if (this.promotionGroup) {
       this.promotionGroup.children.forEach((child, index) => {
@@ -1302,10 +1372,12 @@ export class SceneEngine {
     this.controls.autoRotateSpeed = this.attract ? 0.45 : this.showcaseOrbitSpeed;
     this.controls.update();
 
-    const economical = this.preset === "low" || this.preset === "medium";
+    // At board distance a figure is ~150 px tall: its full sculpt (100-200k
+    // triangles, drawn twice with the shadow pass) bought nothing but lag on
+    // any preset. Close-ups (cinematics, a camera pulled in) keep it whole.
     for (const piece of this.allPieces()) {
       const distance = this.camera.position.distanceToSquared(piece.container.position);
-      piece.setBoardDetail(economical && distance > 36);
+      piece.setBoardDetail(distance > 30);
     }
     // Keep moving shadows in sync. Only idle poses can reuse the depth map.
     const shadows = this.renderer.shadowMap;
@@ -1315,8 +1387,27 @@ export class SceneEngine {
       shadows.needsUpdate = true;
       this.lastIdleShadow = now;
     }
+    // The kick of a blow and its flash ride on top of whatever the camera and
+    // the hall are doing this frame, and are taken off again after the draw.
+    const lens = this.shake.fov;
+    const exposure = this.renderer.toneMappingExposure;
     this.camera.position.add(this.shake.offset);
+    if (lens !== 0) {
+      this.camera.fov -= lens;
+      this.camera.updateProjectionMatrix();
+    }
+    // The game's lift and the player's Brightness are applied for the draw
+    // only, so the maps, the tactical view and the blow's kick keep their own.
+    const fill = this.scene.environmentIntensity;
+    this.renderer.toneMappingExposure = exposure * this.impact.exposure * GAME_EXPOSURE * this.brightness;
+    this.scene.environmentIntensity = fill * GAME_FILL * Math.sqrt(this.brightness);
     this.postfx.render(delta);
+    this.renderer.toneMappingExposure = exposure;
+    this.scene.environmentIntensity = fill;
+    if (lens !== 0) {
+      this.camera.fov += lens;
+      this.camera.updateProjectionMatrix();
+    }
     this.camera.position.sub(this.shake.offset);
 
     if (this.review.probe) {
@@ -1426,10 +1517,17 @@ export class SceneEngine {
         rankBadge: this.rankBadges,
       });
       if (this.tactical) view.setFlat(true);
+      // Every preset swaps figures at board distance to reduced meshes (frame()).
+      view.prepareBoardDetail();
       view.container.position.copy(squareToWorld(entry.square));
       this.scene.add(view.container);
       this.pieces.set(entry.square, view);
     }
+    // A new army or preset brings new programs: build them side by side now
+    // rather than one after another inside the next frame.
+    this.queuePrograms();
+    // ...and so do the battle effects, whenever the lights they are lit by change.
+    void this.rehearseEffects();
 
     // Re-apply the player's selection to the freshly built sculpt, guarded by
     // the same rules the pointer path uses so a rebuild coinciding with a
@@ -1498,6 +1596,7 @@ export class SceneEngine {
 
     if (victim) {
       const strikeSquare = event.capture ? event.capture.square : event.to;
+      this.finale = event.isGameOver && event.isCheck;
       // Exactly-once contact, keyed on the stable move id and NEVER on
       // animation state. A duplicated or retried beat still plays its visuals
       // (they are harmless and idempotent) but must not resolve a second kill:
@@ -1546,7 +1645,7 @@ export class SceneEngine {
           this.lastBeatBudgetMs = budget;
           const beatStartedAt = performance.now();
           const army = this.lineup?.[piece.color];
-          const performance$ = (army ? army === "wizards" || army === "robots" || (army === "templars" && (piece.kind === "b" || piece.kind === "n")) : RANGED_KINDS.includes(piece.kind))
+          const performance$ = (army ? army === "wizards" || army === "robots" || (army === "templars" && (piece.kind === "b" || piece.kind === "n")) || (army === "monsters" && piece.kind !== "p" && piece.kind !== "q") : RANGED_KINDS.includes(piece.kind))
             ? // The casters kill at range; everyone else walks into the blow.
               this.playSpellCinematic(piece, victim, from, to, strikeSquare)
             : this.playCaptureCinematic(piece, victim, from, to, strikeSquare);
@@ -1582,6 +1681,9 @@ export class SceneEngine {
           piece.setStrikeTilt(0);
           if (!victim.isSlain) await this.crumble(victim, from);
         } finally {
+          // A beat cut short never leaves the condemned trembling.
+          this.impact.release();
+          this.stopRumble();
           beat?.abort();
           if (this.beat === beat) this.beat = null;
           this.phase = "done";
@@ -1953,6 +2055,7 @@ export class SceneEngine {
       victim.turnTowards(standoff, this.tweens, 0.3),
     ]);
     attacker.faceTowards(victimSpot);
+    this.threaten(victim, victimSpot, profile.wind + (profile.pillar ? 0.36 : 0) + 0.6);
     // Arrival beat: the march has stopped and the figure is squared up on its
     // target. A held breath here is what makes the blow read as its own action
     // rather than the tail of the walk. The heavier the rank, the longer it
@@ -1990,7 +2093,10 @@ export class SceneEngine {
         { pierceAt: contact, glow: armies.monsters.flame }).catch(() => undefined);
     }
 
-    if (blade && strike?.duration) void bladeTrail(this.scene,this.tweens,blade,strike.impact,attacker.kind==="q");
+    // The earlier blows of a double strike (combatMotion: the Templar pawn's two
+    // cuts, the queen's two stabs); the last one, strike.impact, is the kill.
+    const early = strike?.duration ? strike.hits?.filter((h) => h < strike.impact) ?? [] : [];
+    if (blade && strike?.duration) for (const at of [...early, strike.impact]) void bladeTrail(this.scene,this.tweens,blade,at,attacker.kind==="q");
     // The assassin's dagger runs with venom as she draws back to strike.
     const venomous = this.lineup?.[attacker.color] === "templars" && attacker.kind === "q";
     if (venomous && blade && strike?.duration) void venomDrip(this.scene, this.tweens, this.effects, blade, strike.impact).catch(() => undefined);
@@ -2003,10 +2109,19 @@ export class SceneEngine {
         weight: profile.heft,
         delay: lead,
       });
+      for (const at of early) audio.bladeWhoosh({ pan: this.stereoPan(standoff), volume: (profile.swing || 0.56) * 0.8, weight: profile.heft, delay: Math.max(0, at - 0.18) });
     }
     // Use the same clock as the mixer so a slow frame cannot move impact ahead of the blade.
     if (strike && strike.duration > 0) {
-      if (blade) await this.tweens.to({duration:strike.impact,onUpdate:()=>{}});
+      if (blade) {
+        let elapsed = 0;
+        for (const at of early) {
+          await this.tweens.to({duration:at - elapsed,onUpdate:()=>{}});
+          elapsed = at;
+          this.woundingBlow(victim, victimSpot, attacker.kind === "q");
+        }
+        await this.tweens.to({duration:strike.impact - elapsed,onUpdate:()=>{}});
+      }
       else await wait(strike.impact);
     }
     else await this.lunge(attacker, direction, profile.heft);
@@ -2039,6 +2154,7 @@ export class SceneEngine {
       life: 0.75,
     });
     this.shake.add(Math.min(1, 0.55 * power));
+    this.detonate(attacker, victim, impact, blow, strikeSquare, power, !poison);
     // The Templar rook's left hook: the hammer comes round flat and the body
     // is thrown off to the side the blow was travelling.
     const hook = army === "templars" && attacker.kind === "r";
@@ -2246,6 +2362,7 @@ export class SceneEngine {
       victim.turnTowards(from, this.tweens, 0.32),
     ]);
     attacker.faceTowards(victimSpot);
+    this.threaten(victim, victimSpot, 1.8);
 
     // The strike clip doubles as the incantation: fire builds at the crystal
     // right up to the frame the clip would have landed its blow. The sorceress
@@ -2255,21 +2372,31 @@ export class SceneEngine {
     // No cast clip on this rig: the body does the casting instead of the
     // skeleton — it leans back over the fire it is gathering.
     const byHand = !cast || cast.duration <= 0;
-    if (byHand) void this.castWind(attacker, gather);
     const army = this.lineup?.[attacker.color];
+    // The monster rook hurls a boulder; it paces itself off the heave (boulderThrow).
+    const hurler = army === "monsters" && attacker.kind === "r";
+    // The rest of the monster court summons on its clip's own beat (summonClips):
+    // spikes from the sky, vines from the earth, two spiked walls clapped shut.
+    const spiker = army === "monsters" && attacker.kind === "n";
+    const druid = army === "monsters" && attacker.kind === "b";
+    const crusher = army === "monsters" && attacker.kind === "k";
+    const summoner = hurler || spiker || druid || crusher;
+    if (byHand && !summoner) void this.castWind(attacker, gather);
     const enchanted = army === "wizards";
     const archer = army === "templars" && attacker.kind === "b";
     const spear = army === "templars" && attacker.kind === "n"
       ? attacker.visual.getObjectByName("WarSpear") as THREE.Mesh | undefined : undefined;
-    if (spear) await wait(cast?.impact ?? 0.42);
+    if (summoner) { /* no gather: the rock, spikes, vines and walls come on the clip's own beat */ }
+    else if (spear) await wait(cast?.impact ?? 0.42);
     else if (archer) await wait(gather);
-    // The kneeling king prays rather than gathers; the crimson rider fires without a purple orb.
+    // The kneeling king prays rather than gathers; the knight calls lightning without a purple orb.
     else if (enchanted && (attacker.kind === "k" || attacker.kind === "n" || attacker.kind === "p")) await wait(cast?.duration ? cast.impact : gather);
     else await this.gatherSpell(attacker, enchanted && cast?.duration ? cast.impact : gather, spell.orb);
     // ...and throws itself after the bolt as it leaves the staff.
-    if (byHand) this.castRelease(attacker, blow);
+    if (byHand && !summoner) this.castRelease(attacker, blow);
 
     const impact = victimSpot.clone().setY(0.62);
+    const shower = enchanted && attacker.kind === "b";
     const flower = enchanted && attacker.kind === "q";
     const holy = enchanted && attacker.kind === "k";
     const crimson = enchanted && attacker.kind === "n";
@@ -2283,12 +2410,59 @@ export class SceneEngine {
       const ready = await windUpBlast(this.scene,this.tweens,impact,this.palette(attacker.color),spell.blast);
       return ready && this.beat === activeBeat && !victim.isSlain;
     };
-    if (spear) {
+    if (hurler) {
+      // Heaved overhead and hurled in a lob; the victim dies as the rock lands.
+      const heave = cast?.duration ?? 0;
+      audio.bladeWhoosh({ pan: this.stereoPan(from), volume: 0.7, weight: 0.95, delay: Math.max(0, (heave || 0.95) * HEAVE.release - 0.08) });
+      const hit = await boulderThrow({ scene: this.scene, tweens: this.tweens, fx: this.effects, hooks: this.poseHooks,
+        figure: attacker.visual, root: attacker.container.position.clone().setY(BOARD_TOP), target: impact,
+        floor: BOARD_TOP, clip: heave, particles: QUALITY_SETTINGS[this.preset].captureParticles });
+      if (!hit || this.beat !== activeBeat || victim.isSlain) return;
+      this.board.impact(strikeSquare, 0x9a8466, 1);
+      audio.play("capture", 0.85);
+      audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.8 });
+      void spawnGroundWave(this.scene, this.tweens, victimSpot, { color: 0xb8a58a, radius: 1.3, height: BOARD_TOP + 0.03 });
+      this.shake.add(0.4);
+    } else if (spiker || druid || crusher) {
+      const particles = QUALITY_SETTINGS[this.preset].captureParticles;
+      const ground = victimSpot.clone().setY(BOARD_TOP);
+      const onImpact = (strength: number) => this.shake.add(strength);
+      const fluid = fluidFor(this.lineup?.[victim.color]);
+      const gore = fluid === "oil" ? 0x1d1b18 : fluid === "ichor" ? 0x5f7d1c : 0x7a0c0c;
+      const royal = victim.kind === "k" || victim.kind === "q";
+      // When the clip lands its call: the haul, the yank, the clap.
+      const call = cast?.duration ? cast.impact : 0.6;
+      let hit: boolean;
+      if (spiker) {
+        // The sky comes down on the square (fallingSpikes).
+        audio.bladeWhoosh({ pan: this.stereoPan(impact), volume: 0.75, weight: 0.85, delay: Math.max(0, call - 0.3) });
+        hit = await fallingSpikes({ scene: this.scene, tweens: this.tweens, fx: this.effects, ground, impactAt: call,
+          hold: royal ? 1.15 : 0.9, particles, onImpact });
+      } else if (druid) {
+        // The roots come up out of the earth and drag it under (rootVines).
+        const burst = cast?.duration ? cast.duration * VINE_CALL.burst : 0.5;
+        audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.45, delay: burst });
+        hit = await rootVines({ scene: this.scene, tweens: this.tweens, fx: this.effects, ground, burstAt: burst,
+          hold: royal ? 1.3 : 1, particles, onImpact });
+      } else {
+        // Two spiked walls burst up either side and slam shut (spikeWalls).
+        audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.5, delay: Math.max(0, call - 0.95) });
+        hit = await spikeWalls({ scene: this.scene, tweens: this.tweens, fx: this.effects, ground, across: blow,
+          slamAt: call, hold: royal ? 0.95 : 0.7, gore, particles, onImpact });
+      }
+      if (!hit || this.beat !== activeBeat || victim.isSlain) return;
+      this.board.impact(strikeSquare, druid ? 0x6e5a34 : 0x9a8466, crusher ? 1.3 : 1);
+      audio.play("capture", crusher ? 0.95 : 0.85);
+      audio.groundSlam({ pan: this.stereoPan(impact), volume: crusher ? 1 : 0.7 });
+      if (!druid) this.effects.spawnBurst(impact, gore, Math.round(particles * 0.4), { speed: 2.2, life: 0.55, radius: 0.1, gravity: 7, size: 0.05 });
+      if (crusher) void spawnGroundWave(this.scene, this.tweens, victimSpot, { color: 0xb8a58a, radius: 1.6, height: BOARD_TOP + 0.03 });
+    } else if (spear) {
       audio.bladeWhoosh({pan:this.stereoPan(from),volume:0.82,weight:0.58,delay:0});
-      await throwSpear(this.scene,this.tweens,spear,impact);
-      this.strikeImpact(strikeSquare,0.95);
-      audio.play("capture",0.88);
-      this.effects.spawnBurst(impact,0xffd997,12,{speed:1.75,life:0.29});
+      const hit = await throwSpear(this.scene, this.tweens, spear, impact);
+      if (!hit || this.beat !== activeBeat || victim.isSlain) return;
+      this.strikeImpact(strikeSquare, 1.32);
+      audio.play("capture", 1);
+      this.effects.spawnBurst(impact, 0xffd997, 18, {speed: 3.1, life: 0.21, radius: 0.045, size: 0.05});
     } else if (archer) {
       audio.bladeWhoosh({ pan:this.stereoPan(from), volume:0.6, weight:0.2, delay:0 });
       await flamingArrow(this.scene, this.tweens, this.effects, attacker.castOrigin(), impact);
@@ -2299,7 +2473,7 @@ export class SceneEngine {
       this.effects.spawnSmoke(impact,{count:4,scale:0.28,rise:0.6,life:0.6,color:0x793813});
     } else if (holy) {
       audio.spellCast({ pan: this.stereoPan(impact), volume: 0.7 });
-      await holyLight(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP));
+      if (!await holyLight(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP))) return;
     } else if (rocks) {
       audio.spellCast({ pan: this.stereoPan(impact), volume: 0.8 });
       await rockfall(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP + 0.45), blow);
@@ -2315,11 +2489,24 @@ export class SceneEngine {
       audio.spellCast({ pan: this.stereoPan(from), volume: 0.8 });
       await this.throwFireball(attacker, impact, { size: 0.5, look: SPELL_LOOK.b });
     } else if (crimson) {
+      // The knight lifts his tome and calls the lightning down (wizardLightning).
       audio.spellCast({ pan: this.stereoPan(from), volume: 0.85 });
-      await crimsonBeam(this.scene, this.tweens, this.effects, attacker.castOrigin(), impact);
-    } else if (enchanted && attacker.kind === "b") {
+      const struck = await lightningStrike({ scene: this.scene, tweens: this.tweens, fx: this.effects,
+        light: this.spellLights.acquire(attacker.color === "w" ? 0xa8d2ff : 0xbcaaff, 7), eye: this.camera.position,
+        tome: () => tomePoint(attacker.visual) ?? attacker.castOrigin(), ground: victimSpot.clone().setY(BOARD_TOP),
+        body: impact, white: attacker.color === "w" });
+      if (!struck) return;
+      audio.spellImpact({ pan: this.stereoPan(impact), volume: 0.8 });
+    } else if (shower) {
       audio.spellCast({ pan: this.stereoPan(impact), volume: 0.9 });
-      await meteorShower(this.scene, this.tweens, this.effects, impact, blow);
+      // Finish charging as the last stone hits, including under time dilation.
+      let charging: Promise<boolean> | undefined;
+      const flight = meteorShower(this.scene, this.tweens, this.effects, impact, blow);
+      await this.tweens.to({
+        duration: METEOR_DURATION - (0.47 + 0.08 * spell.blast),
+        onUpdate: t => { if (t >= 1) charging = prime(); },
+      });
+      if (!await flight || !charging || !await charging || this.beat !== activeBeat || victim.isSlain) return;
     } else if (flower) {
       audio.spellCast({ pan: this.stereoPan(impact), volume: 0.8 });
       if (!await bloom(this.scene, this.tweens, this.effects, impact, attacker.color === "w",prime)) return;
@@ -2354,16 +2541,21 @@ export class SceneEngine {
       this.shake.add(0.35);
     } else if (holy || crimson) {
       if (this.beat !== activeBeat || victim.isSlain) return;
-      this.strikeImpact(strikeSquare, holy ? 1.2 : 0.9);
+      if (holy) this.strikeImpact(strikeSquare, 1.2);
+      else this.board.impact(strikeSquare, attacker.color === "w" ? 0x8cc6ff : 0xae9cff, 0.9);
       audio.play("capture", holy ? 0.85 : 0.75);
       this.shake.add(holy ? 0.5 : 0.3);
-    } else if (!archer && !spear) {
-      if (!flower && !await prime()) return;
+    } else if (!archer && !spear && !summoner) {
+      if (!flower && !shower && !await prime()) return;
       this.spellBurst(attacker.color,impact,strikeSquare,spell.blast,spell.ring || 1.45);
     }
+    // Every branch above returns early unless its blow has just landed.
+    this.detonate(attacker, victim, impact, blow, strikeSquare, spear ? 1.55 : summoner ? 1.2 : Math.max(1, spell.blast),
+      !(spiker || druid || crusher));
 
-    // Dead before the caster has taken a single step.
-    await this.slay(victim, blow);
+    // Dead before the caster has taken a single step. Pinned by spikes, held
+    // by vines or caught between the walls, the body is barely knocked back.
+    await this.slay(victim, spiker || druid || crusher ? blow.clone().multiplyScalar(0.25) : blow);
 
     void this.tweens.to({
       duration: 0.45,
@@ -2375,7 +2567,9 @@ export class SceneEngine {
     });
 
     // The body is cleared off the board, and only then is the square walked to.
-    await this.banish(victim, blow);
+    // The vines drag theirs down into the earth.
+    if (druid) await this.swallow(victim);
+    else await this.banish(victim, blow);
     if (cast) attacker.playIdle(0.2);
     await this.glide(attacker, from, to, false, 1.15);
     audio.play("place", 0.5);
@@ -2659,6 +2853,22 @@ export class SceneEngine {
     });
   }
 
+  /**
+   * An early blow of a double strike: the victim reels back under it and bleeds
+   * (or takes the venom), but stays up for the killing blow.
+   */
+  private woundingBlow(victim: PieceView, at: THREE.Vector3, venom: boolean): void {
+    const chest = at.clone().setY(0.55);
+    const fluid = fluidFor(this.lineup?.[victim.color]);
+    victim.takeHit();
+    this.effects.spawnBurst(chest, venom ? 0x91d737 : fluid === "oil" ? 0x1d1b18 : fluid === "ichor" ? 0x5f7d1c : 0x7a0c0c, 14,
+      { speed: 1.7, life: 0.5, gravity: 6, size: 0.05, radius: 0.06 });
+    if (!venom) this.effects.spawnBurst(chest, 0xffd9a0, 8, { speed: 2.4, life: 0.25, size: 0.04 });
+    audio.play("capture", 0.35);
+    this.shake.add(0.12);
+    void this.tweens.to({ duration: 0.3, easing: Ease.linear, onUpdate: (t) => victim.setStrikeTilt(-0.2 * Math.sin(Math.PI * t)) });
+  }
+
   /** Coming out of a lunge: the body unwinds back over its own square. */
   private recover(attacker: PieceView, direction: THREE.Vector3, heft = 0): void {
     const reach = TILE * (0.36 + heft * 0.1);
@@ -2683,7 +2893,7 @@ export class SceneEngine {
   private async slay(victim: PieceView, blow: THREE.Vector3): Promise<void> {
     const settings = QUALITY_SETTINGS[this.preset];
     victim.takeHit();
-    this.blood.hit(victim.container.position.clone().setY(BOARD_TOP), blow);
+    this.blood.hit(victim.container.position.clone().setY(BOARD_TOP), blow, this.lineup?.[victim.color], settings.captureParticles);
     audio.bodyFall(0.8);
 
     const chest = victim.container.position.clone().setY(0.5);
@@ -3025,6 +3235,95 @@ export class SceneEngine {
     await wait(0.2);
     victim.container.quaternion.copy(rest);
     victim.container.position.copy(start);
+  }
+
+  /**
+   * The kill lands (impactFx). Whatever the signature effect was, this is what
+   * gives it weight: the fight stops dead for a heartbeat, the lens is punched
+   * toward the hit, and the blast goes off in layers - the blow itself, a burst
+   * through the body, then the floor answering. Bigger kills get more of all of
+   * it, and the checkmating blow the most.
+   */
+  private detonate(
+    attacker: PieceView,
+    victim: PieceView,
+    at: THREE.Vector3,
+    blow: THREE.Vector3,
+    square: SquareId,
+    power = 1,
+    scorch = true,
+  ): void {
+    this.stopRumble();
+    const style = impactStyleFor(this.lineup?.[attacker.color]);
+    const look = IMPACT_LOOKS[style];
+    const finale = this.finale;
+    const weight = Math.min(2.4,
+      (KILL_WEIGHT[victim.kind] + KILL_WEIGHT[attacker.kind] * 0.35) * (0.85 + 0.15 * Math.min(1.6, power)) + (finale ? 0.7 : 0));
+    const particles = QUALITY_SETTINGS[this.preset].captureParticles;
+    const pan = this.stereoPan(at);
+    const centre = at.clone();
+    const toward = centre.clone().sub(this.camera.position).normalize();
+    const dir = blow.clone().setY(0).normalize();
+
+    // BOOM: the blow. Everything stops on it.
+    this.impact.freeze(Math.min(0.17, 0.05 + 0.035 * weight + (finale ? 0.05 : 0)));
+    this.impact.detonate({ at: centre, floor: BOARD_TOP, dir, style, power: weight, scorch, core: true, ring: true, ground: true });
+    this.impact.setLight(this.spellLights.acquire(look.glow, 4.5), centre, Math.min(12, 5 * weight), 0.3);
+    this.shake.punch(toward, 0.05 * weight, 1.6 * weight);
+    this.shake.add(0.1 * weight);
+    audio.impactBoom({ pan, volume: Math.min(1.2, 0.55 + 0.25 * weight), weight: Math.min(1, weight / 2.2), timbre: style });
+
+    // BOOM: the burst through the body, thrown on down the line of the blow.
+    const through = centre.clone().addScaledVector(dir, 0.24).setY(centre.y + 0.16);
+    this.impact.after(0.15, () => {
+      this.impact.detonate({ at: through, floor: BOARD_TOP, dir, style, power: weight * 0.7, core: false, ring: true, ground: false });
+      this.effects.spawnBurst(through, look.spark, Math.round(particles * 0.3 * weight), {
+        speed: 3.4, life: 0.45, radius: 0.12, size: 0.07, gravity: 4,
+      });
+      this.shake.punch(toward, 0.03 * weight, 0.8 * weight);
+      this.shake.add(0.06 * weight);
+      audio.impactBoom({ pan, volume: 0.4 + 0.15 * weight, weight: 0.25, timbre: style });
+    });
+
+    // BOOM: the floor answers. Kept for the kills that carry real weight.
+    if (weight < 1.2 && !finale) return;
+    const floorAt = centre.clone().setY(BOARD_TOP + 0.08);
+    this.impact.after(0.36, () => {
+      this.impact.freeze(0.045);
+      this.impact.detonate({ at: floorAt, floor: BOARD_TOP, dir, style, power: weight * 0.85, core: false, ring: false, ground: true });
+      this.board.impact(square, look.glow, Math.min(1.2, 0.45 * weight));
+      this.shake.punch(DOWN, 0.045 * weight, 0.5 * weight);
+      this.shake.add(0.12 * weight);
+      audio.groundSlam({ pan, volume: Math.min(1, 0.35 + 0.25 * weight) });
+    });
+    if (!finale) return;
+    // Checkmate: the hall itself takes one more.
+    this.impact.after(0.62, () => {
+      this.impact.freeze(0.06);
+      this.impact.detonate({ at: floorAt, floor: BOARD_TOP, dir, style, power: 2.4, core: true, ring: true, ground: true });
+      this.board.impact(square, look.glow, 1.4);
+      this.shake.punch(DOWN, 0.08, 2.2);
+      this.shake.add(0.3);
+      audio.impactBoom({ pan, volume: 1.2, weight: 1, timbre: "earth" });
+      audio.groundSlam({ pan, volume: 1 });
+    });
+  }
+
+  /**
+   * The condemned sees it coming: its square is locked in red, it trembles and
+   * burns, the hall dims and a quickening pulse rises under the mix, until the
+   * blow lands in {@link detonate}.
+   */
+  private threaten(victim: PieceView, at: THREE.Vector3, expected: number): void {
+    if (!victim.container.parent) return;
+    this.impact.telegraph(victim, at.clone().setY(BOARD_TOP));
+    this.stopRumble();
+    this.rumbleStop = audio.dangerRumble({ pan: this.stereoPan(at), duration: expected, volume: 0.85 });
+  }
+
+  private stopRumble(): void {
+    this.rumbleStop?.();
+    this.rumbleStop = null;
   }
 
   /**
@@ -3943,6 +4242,8 @@ export class SceneEngine {
     this.scene.environment = buildEnvironmentMap(this.renderer, look);
     this.scene.environmentIntensity = look.environment.intensity;
     disposeEnvironment(previous);
+    // A different hall can bring a different set of lights (a no-op otherwise).
+    void this.rehearseEffects();
   }
 
   /** The map currently staged. */
@@ -3974,6 +4275,8 @@ export class SceneEngine {
     this.battlefield.applyQuality(preset);
     this.jungle.applyQuality(preset);
     this.postfx.setPreset(preset);
+    this.impact.configure(settings.captureParticles, settings.bloom);
+    setPieceGlowGain(this.postfx.enabled ? POST_GLOW_GAIN : 1);
     this.handleResize();
     this.rebuildPieces();
     if (this.tactical) {
@@ -4003,6 +4306,13 @@ export class SceneEngine {
   }
 
   /** Floating rank crests above every figure on the board. */
+  /** Player's Brightness setting: 1 is as staged, 0.6-1.6 allowed. */
+  private brightness = 1;
+
+  setBrightness(value: number): void {
+    this.brightness = Math.min(1.6, Math.max(0.6, Number.isFinite(value) ? value : 1));
+  }
+
   setRankBadges(enabled: boolean): void {
     if (this.rankBadges === enabled) return;
     this.rankBadges = enabled;
@@ -4091,6 +4401,127 @@ export class SceneEngine {
     this.start();
   };
 
+  /** The lights and output the effect programs were last compiled for. */
+  private rehearsedFor = "";
+  /** Rehearsals run one at a time: each puts the random streams back as it found them. */
+  private rehearsal: Promise<void> = Promise.resolve();
+
+  /**
+   * Compiles every battle effect's programs before the first capture fires it
+   * (effectRehearsal), for the lights and output the hall has now. A lit
+   * program is keyed on the light set, so this runs again when that changes.
+   */
+  private rehearseEffects(): Promise<void> {
+    this.rehearsal = this.rehearsal.then(() => this.rehearseEffectsNow()).catch(() => undefined);
+    return this.rehearsal;
+  }
+
+  private async rehearseEffectsNow(): Promise<void> {
+    const lights: string[] = [];
+    this.scene.traverseVisible((node) => {
+      const light = node as THREE.Light;
+      if (light.isLight) lights.push(`${light.type}${light.castShadow ? "*" : ""}`);
+    });
+    const key = `${lights.sort().join()}|${this.postfx.enabled}|${this.renderer.shadowMap.enabled}`;
+    if (key === this.rehearsedFor) return;
+    this.rehearsedFor = key;
+    // Any bound target keys as the linear working space (the post target).
+    const linear = this.postfx.enabled ? new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType }) : null;
+    try {
+      await rehearseEffects({
+        eye: this.camera.position,
+        floor: BOARD_TOP,
+        particles: QUALITY_SETTINGS[this.preset].captureParticles,
+        compile: (object) => {
+          const prevTarget = this.renderer.getRenderTarget();
+          this.renderer.setRenderTarget(linear);
+          try {
+            this.renderer.compile(object, this.camera, this.scene);
+          } finally {
+            this.renderer.setRenderTarget(prevTarget);
+          }
+        },
+      });
+    } catch (error) {
+      console.warn("[scene] effect rehearsal skipped", error);
+    } finally {
+      linear?.dispose();
+    }
+  }
+
+  /**
+   * Hands the driver every forward program the figures can need without
+   * waiting on it (KHR_parallel_shader_compile builds them on its own threads):
+   * the standing board, and the faded variants a captured figure switches to
+   * (PieceView.fadeVariantMaterials). Left to the first frame that drew them,
+   * each blocked the game for 0.3-3 s on Direct3D - on the first capture of
+   * every figure type, and on every new army or quality rebuild, where the
+   * whole set then compiled one after another instead of side by side.
+   */
+  /** Both outputs' programs for everything in the graph, waited on without blocking. */
+  private async compileBoardAsync(): Promise<void> {
+    const linear = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType });
+    const prevTarget = this.renderer.getRenderTarget();
+    const hidden: THREE.Object3D[] = [];
+    const waits: Promise<unknown>[] = [];
+    this.holdFrames = true;
+    try {
+      // As in prewarmShaders: hidden objects are compiled too, lights untouched.
+      this.scene.traverse((node) => {
+        if (!(node as THREE.Light).isLight && node.visible === false) {
+          hidden.push(node);
+          node.visible = true;
+        }
+      });
+      for (const target of [linear, null]) {
+        this.renderer.setRenderTarget(target);
+        waits.push(this.renderer.compileAsync(this.scene, this.camera));
+      }
+    } catch (error) {
+      console.warn("[scene] parallel compile skipped", error);
+    } finally {
+      for (const node of hidden) node.visible = false;
+      this.renderer.setRenderTarget(prevTarget);
+    }
+    try {
+      // Never wait forever on a driver that does not report progress.
+      await Promise.race([Promise.all(waits), new Promise((resolve) => setTimeout(resolve, 30000))]);
+    } finally {
+      this.holdFrames = false;
+      linear.dispose();
+    }
+  }
+
+  private queuePrograms(spaces: THREE.ColorSpace[] = [this.postfx.enabled ? THREE.LinearSRGBColorSpace : THREE.SRGBColorSpace]): void {
+    const figures = [...this.allPieces(), ...this.promotionViews];
+    const faded = figures.flatMap((piece) => piece.fadeVariantMaterials());
+    const wasTransparent = faded.map((material) => material.transparent);
+    const prevTarget = this.renderer.getRenderTarget();
+    // Any bound target keys as the linear working space (the post target).
+    const linear = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType });
+    try {
+      for (const space of spaces) {
+        this.renderer.setRenderTarget(space === THREE.SRGBColorSpace ? null : linear);
+        this.renderer.compile(this.scene, this.camera);
+        if (!faded.length) continue;
+        for (const material of faded) material.transparent = true;
+        // Lit by the hall: the scene is the target whose lights key the program.
+        for (const piece of figures) this.renderer.compile(piece.container, this.camera, this.scene);
+        faded.forEach((material, index) => { material.transparent = wasTransparent[index]; });
+      }
+    } catch (error) {
+      console.warn("[scene] program queue skipped", error);
+    } finally {
+      faded.forEach((material, index) => {
+        material.transparent = wasTransparent[index];
+        // compile() left the faded program bound; pick the standing one again.
+        material.needsUpdate = true;
+      });
+      this.renderer.setRenderTarget(prevTarget);
+      linear.dispose();
+    }
+  }
+
   /**
    * Compile every shader permutation the hall will need BEFORE the first
    * playable frame, while the loading screen is still up.
@@ -4107,8 +4538,10 @@ export class SceneEngine {
    * Prewarm must also be simulation-transparent: the clock, the elapsed
    * accumulator and the frame-time buffer are snapshotted and restored, so
    * a capture taken after prewarm is identical to one taken without it.
+   *
+   * `covered`: the loading screen hides the canvas, so it may be drawn to.
    */
-  private prewarmShaders(): number {
+  private prewarmShaders(covered = false): number {
     const started = performance.now();
     const before = this.renderer.info.programs?.length ?? 0;
 
@@ -4133,18 +4566,19 @@ export class SceneEngine {
     });
 
     try {
-      // Forward lit pass for everything currently in the graph.
-      this.renderer.compile(this.scene, this.camera);
+      // Forward lit pass for everything currently in the graph, in both
+      // outputs, plus the faded variants captures switch to. Two colour
+      // spaces, deliberately: three.js folds outputColorSpace into the program
+      // key - the linear working space under ANY bound target (the HDR post
+      // target), sRGB straight to the canvas (no post, or post force-disabled).
+      // Queued on the driver's parallel compiler; the render below only waits
+      // on the programs the current output actually draws with. Mid-game,
+      // only that output: each pass re-keys every material in the hall.
+      this.queuePrograms(covered ? [THREE.LinearSRGBColorSpace, THREE.SRGBColorSpace] : undefined);
 
       // Shadow/depth variants are a different program key and compile() does
-      // not reach them, so render throwaway frames into scratch targets.
-      //
-      // Two colour spaces, deliberately. three.js folds outputColorSpace into
-      // the program cache key and reads it off the BOUND target, so warming
-      // only one variant means the other compiles mid-play. The game renders
-      // into the linear HDR post target normally, and straight to the canvas
-      // (sRGB) when post is force-disabled for the no-post gate - so both are
-      // real, reachable paths and both get warmed here.
+      // not reach them, so render throwaway frames - into a scratch target
+      // when post is on, else to the canvas the loading screen still covers.
       const size = this.renderer.getSize(new THREE.Vector2());
       const w = Math.max(2, Math.floor(size.x / 4));
       const h = Math.max(2, Math.floor(size.y / 4));
@@ -4161,23 +4595,26 @@ export class SceneEngine {
       const autoUpdateWas = this.renderer.shadowMap.autoUpdate;
       this.renderer.shadowMap.autoUpdate = true;
 
-      for (const colorSpace of [THREE.LinearSRGBColorSpace, THREE.SRGBColorSpace]) {
-        const scratch = new THREE.WebGLRenderTarget(w, h, {
-          type: THREE.HalfFloatType,
-          colorSpace,
-        });
-        this.renderer.setRenderTarget(scratch);
-        // Two passes: the first builds the programs, the second catches any
-        // permutation that only appears once a shadow map has been allocated.
-        for (let pass = 0; pass < 2; pass++) {
-          for (const light of shadowLights) {
-            if (light.shadow) light.shadow.needsUpdate = true;
-          }
-          this.renderer.render(this.scene, this.camera);
+      // One output only. The old loop warmed a second "sRGB" scratch target,
+      // but any bound target keys as linear, so it rebuilt the linear set -
+      // and without post the linear set is never drawn at all: seconds of
+      // blocking Direct3D compiles at load and again after warmClips(), mid-game.
+      // Mid-game without post there is nothing to render-warm: a frame drawn
+      // to the canvas then would show, and the queue above covers the rest.
+      const scratch = this.postfx.enabled
+        ? new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType })
+        : null;
+      this.renderer.setRenderTarget(scratch);
+      // Two passes: the first builds the programs, the second catches any
+      // permutation that only appears once a shadow map has been allocated.
+      for (let pass = 0; pass < (scratch || covered ? 2 : 0); pass++) {
+        for (const light of shadowLights) {
+          if (light.shadow) light.shadow.needsUpdate = true;
         }
-        this.renderer.setRenderTarget(prevTarget);
-        scratch.dispose();
+        this.renderer.render(this.scene, this.camera);
       }
+      this.renderer.setRenderTarget(prevTarget);
+      scratch?.dispose();
 
       this.renderer.shadowMap.autoUpdate = autoUpdateWas;
       for (const light of shadowLights) {
@@ -4238,6 +4675,7 @@ export class SceneEngine {
     this.captured = [];
     this.blood.dispose();
     this.effects.dispose();
+    this.impact.dispose();
     this.spellLights.dispose();
     disposeStrikeAssets();
     this.board.dispose();

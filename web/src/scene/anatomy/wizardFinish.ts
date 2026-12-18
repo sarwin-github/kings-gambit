@@ -44,7 +44,7 @@ export function finishWizard(scene: T.Object3D, rank: PieceKind, white: boolean)
     if (Array.isArray(mat) || !mat?.isMeshStandardMaterial) continue;
     const name = mesh.name;
     if (name === "Livery") livery(mesh, mat, atlas, white);
-    else if (name === "robes") robe(mesh, mat, white);
+    else if (name === "robes") robe(mesh, mat, white, rank);
     else if (name === "Sleeves") sleeves(mesh, white);
     else if (name === "RegaliaCord") cordAndShoes(mesh, mat, atlas);
     else if (name === "Beard") beard(mesh, mat);
@@ -77,6 +77,37 @@ function noise(x: number, y: number, z: number) {
 const fbm = (x: number, y: number, z: number) =>
   0.6 * noise(x, y, z) + 0.3 * noise(2.1 * x + 5.3, 2.1 * y, 2.1 * z) + 0.1 * noise(4.7 * x, 4.7 * y + 1.7, 4.7 * z);
 const smooth = T.MathUtils.smoothstep;
+
+/**
+ * Weather on worn wool, as a colour multiplier (r, g, b) for a point at
+ * (x, y, z), facing `ny` up: the sun bleaches the shoulders and the hood's
+ * crown (a black dye goes rusty brown-grey, a pale one chalky), and the hem
+ * is dark with damp and mud on the pale side, grey with dust on the black.
+ */
+function weather(x: number, y: number, z: number, ny: number, white: boolean, out: [number, number, number]) {
+  const sun = smooth(ny, 0.15, 0.85) * smooth(y, 0.82, 1.18) * (0.55 + 0.45 * fbm(5 * x + 9, 5 * y, 5 * z));
+  const dirt = (1 - smooth(y, 0.015, 0.3)) * (0.6 + 0.4 * fbm(9 * x, 3 * y + 2, 9 * z));
+  if (white) {
+    out[0] = (1 + 0.05 * sun) * (1 - 0.26 * dirt);
+    out[1] = (1 + 0.05 * sun) * (1 - 0.32 * dirt);
+    out[2] = (1 + 0.03 * sun) * (1 - 0.42 * dirt);
+  } else {
+    out[0] = (1 + 0.42 * sun) * (1 + 0.75 * dirt);
+    out[1] = (1 + 0.32 * sun) * (1 + 0.65 * dirt);
+    out[2] = (1 + 0.18 * sun) * (1 + 0.5 * dirt);
+  }
+  return out;
+}
+const tint: [number, number, number] = [1, 1, 1];
+
+/** Bind-pose positions of a skinned mesh's bones, by name. */
+function joints(mesh: T.Mesh) {
+  const at = new Map<string, T.Vector3>();
+  const sk = (mesh as T.SkinnedMesh).skeleton;
+  if (!sk) return at;
+  sk.bones.forEach((b, i) => at.set(b.name, new T.Vector3().setFromMatrixPosition(sk.boneInverses[i].clone().invert())));
+  return at;
+}
 
 /** Connected parts of a mesh (union-find over its triangles). */
 function components(g: T.BufferGeometry) {
@@ -257,16 +288,22 @@ function livery(mesh: T.Mesh, mat: T.MeshStandardMaterial, atlas: WizardAtlas, w
         k *= 1 - (white ? 0.26 : 0.12) * (1 - smooth(y - s.lo, 0, ragged));
       }
       // The pale side's wool yellows a touch where it is handled and dirty.
-      r *= k;
-      gg *= k * (white ? 0.985 : 1);
-      b *= k * (white ? 0.95 : 1);
+      const [wr, wg, wb] = weather(x, y, z, nrm.getY(i), white, tint);
+      const sat = white ? 1 : 1 - 0.3 * (wr - 1);
+      const lum = (r + gg + b) / 3;
+      r = (lum + (r - lum) * sat) * k * wr;
+      gg = (lum + (gg - lum) * sat) * k * wg * (white ? 0.985 : 1);
+      b = (lum + (b - lum) * sat) * k * wb * (white ? 0.95 : 1);
     } else if (layer === 0) {
       // Gilt on the hammered-metal column (whose albedo is darker than the
       // old atlas's): lifted back, then rubbed unevenly.
       const rub = 1.04 + 0.14 * fbm(19 * x, 19 * y + 3, 19 * z);
-      r *= rub;
-      gg *= rub;
-      b *= rub * 0.97;
+      // Old gilt: rubbed through to brown bronze in patches, darker in the
+      // recesses, never one even yellow.
+      const worn = smooth(fbm(31 * x + 5, 31 * y, 31 * z), 0.5, 0.78);
+      r *= rub * (1 - 0.3 * worn);
+      gg *= rub * (1 - 0.38 * worn);
+      b *= rub * 0.97 * (1 - 0.45 * worn);
     }
     c.setXYZ(i, r, gg, b);
     const [cs, cn] = [s.across, s.count];
@@ -274,83 +311,220 @@ function livery(mesh: T.Mesh, mat: T.MeshStandardMaterial, atlas: WizardAtlas, w
   }
   c.needsUpdate = true;
   uv.needsUpdate = true;
-  useAtlas(mat, atlas, 1.2);
+  useAtlas(mat, atlas, 0.94);
   mat.envMapIntensity = 0.9;
 }
 
 // ---------------------------------------------------------------------------
 // The scanned robe (arms, hands and staff included) and its sleeves.
 
-/** A projected second UV set (uv1) for the homespun normal map. */
-function weaveUV(g: T.BufferGeometry, cloth: (i: number) => boolean) {
+/**
+ * A projected second UV set (uv1) for the homespun normal map. `scale(i)`
+ * gives each vertex its (across, along) stretch of the tile: [1, 1] for
+ * cloth; null for skin and shoes, which get one constant texel (zero UV
+ * gradient, so three.js leaves their normal unperturbed). The staffs reuse
+ * the tile shrunk (gilt: fine pitting and scoring) or drawn out along the
+ * shaft (wood: long grain), so no shaft is a smooth plastic tube.
+ */
+function weaveUV(g: T.BufferGeometry, scale: (i: number) => [number, number] | null) {
   const p = g.getAttribute("position"), nrm = g.getAttribute("normal");
   const k = HOMESPUN_DENSITY / 256;
   const uv1 = new Float32Array(2 * p.count);
   for (let i = 0; i < p.count; i++) {
-    // Skin, staffs and shoes get one constant texel: zero UV gradient, so
-    // three.js leaves their normal unperturbed.
-    if (!cloth(i)) continue;
+    const s = scale(i);
+    if (!s) continue;
     const [a, b] = project(p, nrm, i);
-    uv1[2 * i] = a * k;
-    uv1[2 * i + 1] = b * k;
+    uv1[2 * i] = a * k * s[0];
+    uv1[2 * i + 1] = b * k * s[1];
   }
   g.setAttribute("uv1", new T.BufferAttribute(uv1, 2));
 }
 
-function robe(mesh: T.Mesh, mat: T.MeshStandardMaterial, white: boolean) {
+function robe(mesh: T.Mesh, mat: T.MeshStandardMaterial, white: boolean, rank: PieceKind) {
   const g = mesh.geometry;
   const tag = g.userData.wizard as { part: Uint8Array } | undefined;
   const c = g.getAttribute("color") as T.BufferAttribute | undefined;
-  const p = g.getAttribute("position");
+  const p = g.getAttribute("position"), nrm = g.getAttribute("normal");
   if (!tag || !c) return;
-  weaveUV(g, (i) => tag.part[i] === 0);
+  const woodStaff = (part: number) => part === 3 || rank === "p";
+  weaveUV(g, (i) => (tag.part[i] === 0 ? [1, 1] : tag.part[i] >= 2 ? (woodStaff(tag.part[i]) ? [3, 0.35] : [2.6, 2.6]) : null));
+  const at = joints(mesh);
+  // Upper-arm bones: the scan's bare shoulders ride them (see below).
+  const bones = (mesh as T.SkinnedMesh).skeleton?.bones ?? [];
+  const upper = new Set(["ArmL", "ArmR"].map((n) => bones.findIndex((bone) => bone.name === n)).filter((k) => k >= 0));
+  const si = g.getAttribute("skinIndex"), sw = g.getAttribute("skinWeight");
+  const onUpperArm = (i: number) => {
+    if (!si || !sw) return 0;
+    let w = 0;
+    for (let k = 0; k < 4; k++) if (upper.has(si.getComponent(i, k))) w += sw.getComponent(i, k);
+    return w;
+  };
+  // The skirt's outer surface below the knee, as its greatest radius round
+  // the body's axis per height band and bearing: cloth lying well inside it
+  // (the scan's leg cloth) is seen only through gaps where the skirt parts
+  // (the knight's front slit, where its painted red-brown showed through),
+  // and is shaded as the dark inside of a robe is.
+  const band = (y: number) => Math.round(y / 0.015);
+  const axis = new Map<number, [number, number, number]>();
+  for (let i = 0; i < p.count; i++) {
+    if (tag.part[i] !== 0 || p.getY(i) > 0.45) continue;
+    const e = axis.get(band(p.getY(i))) ?? [0, 0, 0];
+    e[0] += p.getX(i);
+    e[1] += p.getZ(i);
+    e[2]++;
+    axis.set(band(p.getY(i)), e);
+  }
+  const polar = (x: number, y: number, z: number): [string, number] | null => {
+    const e = axis.get(band(y));
+    if (!e) return null;
+    const dx = x - e[0] / e[2], dz = z - e[1] / e[2];
+    return [band(y) + "," + Math.floor(((Math.atan2(dx, dz) + Math.PI) / (2 * Math.PI)) * 48), Math.hypot(dx, dz)];
+  };
+  const outer = new Map<string, number>();
+  for (let i = 0; i < p.count; i++) {
+    if (tag.part[i] !== 0 || p.getY(i) > 0.45) continue;
+    const q = polar(p.getX(i), p.getY(i), p.getZ(i));
+    if (q) outer.set(q[0], Math.max(outer.get(q[0]) ?? 0, q[1]));
+  }
+  const inside = (x: number, y: number, z: number) => {
+    const q = polar(x, y, z);
+    if (!q) return 0;
+    return smooth((outer.get(q[0]) ?? q[1]) - q[1], 0.025, 0.045);
+  };
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
     let r = c.getX(i), gg = c.getY(i), b = c.getZ(i);
-    if (tag.part[i] === 0) {
-      // Dye and fulling vary across the cloth; it darkens from the ground up.
-      const k = (0.93 + 0.12 * fbm(6 * x + 4, 4 * y, 6 * z)) * (0.86 + 0.14 * smooth(y, 0.05, 0.9));
+    const part = tag.part[i];
+    if (part === 0 && y < 0.45) {
+      const k = 1 - 0.8 * inside(x, y, z);
       r *= k;
       gg *= k;
-      b *= k * (white ? 0.98 : 1);
-    } else if (tag.part[i] >= 2) {
-      // Staffs: gilt tarnished unevenly and darkened where it is gripped,
-      // wood weathered in long streaks along the grain.
-      const streak = fbm(5 * x, 38 * y, 5 * z);
-      const k = 0.74 + 0.3 * streak;
-      r *= k;
-      gg *= k * 0.98;
-      b *= k * 0.94;
-    } else if (tag.part[i] === 1 && y > 0.3) {
-      // Skin: weathered and uneven, ruddier over the knuckles and backs of
-      // the hands, never one smooth tone.
+      b *= k;
+    }
+    if (part === 0) {
+      // Dye and fulling vary across the cloth; it darkens from the ground
+      // up, bleaches on the shoulders and is muddy or dusty at the hem.
+      const k = (0.93 + 0.12 * fbm(6 * x + 4, 4 * y, 6 * z)) * (0.86 + 0.14 * smooth(y, 0.05, 0.9));
+      const [wr, wg, wb] = weather(x, y, z, nrm ? nrm.getY(i) : 0, white, tint);
+      r *= k * wr;
+      gg *= k * wg;
+      b *= k * wb * (white ? 0.98 : 1);
+    } else if (part >= 2) {
+      // The pawn's staff and the rook's (part 3) are wood: hard, dark grain
+      // lines along the shaft, paler between, handled darker in the middle.
+      // The rest are gilt: tarnished brown in patches, streaked along the
+      // shaft, never one even yellow.
+      const wood = woodStaff(part);
+      if (wood) {
+        const grain = noise(95 * x, 3.5 * y, 95 * z) * 0.65 + noise(220 * x, 7 * y, 220 * z) * 0.35;
+        const k = (0.62 + 0.6 * smooth(grain, 0.25, 0.75)) * (0.85 + 0.2 * fbm(4 * x, 9 * y, 4 * z));
+        r *= k;
+        gg *= k * 0.96;
+        b *= k * 0.9;
+      } else {
+        // (Patches broad enough for the shaft's long segments to carry.)
+        const streak = fbm(5 * x, 38 * y, 5 * z);
+        const worn = smooth(fbm(8 * x + 3, 5 * y, 8 * z), 0.42, 0.7);
+        const k = 0.74 + 0.3 * streak;
+        // Old gold is a paler, greener brass, not new orange: these colours
+        // multiply the scan's orange gilt texel, so cool them a little.
+        r *= 0.88;
+        gg *= 0.96;
+        b *= 1.12;
+        r *= k * (1 - 0.38 * worn);
+        gg *= k * 0.98 * (1 - 0.42 * worn);
+        b *= k * 0.94 * (1 - 0.5 * worn);
+      }
+    } else if (part === 1 && y < 0.42 && Math.abs(x) < 0.2) {
+      // The scan's bare shins, always under the floor-length skirt (the
+      // feet are the separate shoes): seen only through the gaps where the
+      // skirt parts as it hangs (the knight's front slit), where their
+      // painted red-brown read as a leg through the hem. Shaded down to the
+      // dark of the skirt's inside.
+      r *= 0.16;
+      gg *= 0.16;
+      b *= 0.17;
+    } else if (part === 1 && y > 0.85 && Math.abs(x) > 0.13 && onUpperArm(i) > 0.4 && extremity(at, x, y, z) === 0) {
+      // Likewise the bare shoulders and upper arms, always under the
+      // sleeves and capelet: where the raised staff arm opens a sliver
+      // between them (the king, from behind), it showed as a pale shard of
+      // skin. Shaded to the dark of the cloth's inside.
+      r *= 0.2;
+      gg *= 0.2;
+      b *= 0.21;
+    } else if (part === 1 && y > 0.3) {
+      // Skin: weathered and uneven, warmer and ruddier toward the fingers
+      // and over the knuckles, sallow over the backs of the wrists.
       const m = fbm(40 * x, 40 * y + 7, 40 * z);
-      const ruddy = smooth(fbm(18 * x + 2, 18 * y, 18 * z), 0.45, 0.8);
+      const ruddy = smooth(fbm(18 * x + 2, 18 * y, 18 * z), 0.4, 0.8);
+      const reach = extremity(at, x, y, z);
       const k = 0.9 + 0.16 * m;
-      r *= k * (1 + 0.06 * ruddy);
-      gg *= k * (1 - 0.04 * ruddy);
-      b *= k * (1 - 0.06 * ruddy);
+      const warm = 0.06 * ruddy + 0.1 * reach;
+      r *= k * (1 + warm);
+      gg *= k * (1 - 0.5 * warm);
+      b *= k * (1 - 0.8 * warm);
     }
     c.setXYZ(i, r, gg, b);
   }
   c.needsUpdate = true;
   mat.normalMap = homespunNormal();
-  mat.normalScale.set(1, 1);
+  mat.normalScale.set(1.4, 1.4);
   mat.needsUpdate = true;
+}
+
+/** 0 at the elbow, 1 at the fingertips: how far out along the forearm a point is. */
+function extremity(at: Map<string, T.Vector3>, x: number, y: number, z: number) {
+  let best = 0;
+  for (const side of ["L", "R"]) {
+    const e = at.get("Elbow" + side), a = at.get("Arm" + side);
+    if (!e || !a) continue;
+    const dir = e.clone().sub(a).normalize();
+    const along = (x - e.x) * dir.x + (y - e.y) * dir.y + (z - e.z) * dir.z;
+    const off = Math.hypot(x - e.x - along * dir.x, y - e.y - along * dir.y, z - e.z - along * dir.z);
+    if (off < 0.09) best = Math.max(best, smooth(along, 0.16, 0.3));
+  }
+  return best;
 }
 
 function sleeves(mesh: T.Mesh, white: boolean) {
   const g = mesh.geometry;
   const c = g.getAttribute("color") as T.BufferAttribute | undefined;
-  const p = g.getAttribute("position");
-  weaveUV(g, () => true);
+  const p = g.getAttribute("position"), nrm = g.getAttribute("normal");
+  weaveUV(g, () => [1, 1]);
   if (!c) return;
+  // Each sleeve's cuff: its points farthest out along the forearm.
+  const at = joints(mesh);
+  const far = new Map<string, number>();
+  const along = (side: string, x: number, y: number, z: number) => {
+    const e = at.get("Elbow" + side), a = at.get("Arm" + side);
+    if (!e || !a) return -1;
+    const d = e.clone().sub(a).normalize();
+    return (x - e.x) * d.x + (y - e.y) * d.y + (z - e.z) * d.z;
+  };
+  const eL = at.get("ElbowL"), eR = at.get("ElbowR");
+  const sideOf = (x: number) => (eL && eR ? (Math.abs(x - eL.x) < Math.abs(x - eR.x) ? "L" : "R") : x > 0 ? "L" : "R");
+  for (let i = 0; i < p.count; i++) {
+    const side = sideOf(p.getX(i));
+    far.set(side, Math.max(far.get(side) ?? -1, along(side, p.getX(i), p.getY(i), p.getZ(i))));
+  }
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
     // The sleeves sample one flat texel of the scan: give them the robe's
-    // uneven dye, and grime at the cuffs, where hands work.
+    // uneven dye and weather, grime round the cuffs, where hands work, and
+    // the nap rubbed thin at the elbows.
     const k = 0.92 + 0.14 * fbm(6 * x + 4, 4 * y, 6 * z);
-    c.setXYZ(i, c.getX(i) * k, c.getY(i) * k, c.getZ(i) * k * (white ? 0.98 : 1));
+    const side = sideOf(x), s = along(side, x, y, z), end = far.get(side) ?? 1;
+    const cuff = smooth(s, end - 0.06, end - 0.005) * (0.6 + 0.4 * fbm(30 * x, 30 * y, 30 * z));
+    const elbow = (1 - smooth(Math.abs(s + 0.005), 0.012, 0.05)) * smooth(fbm(20 * x + 7, 20 * y, 20 * z), 0.35, 0.7);
+    const [wr, wg, wb] = weather(x, y, z, nrm ? nrm.getY(i) : 0, white, tint);
+    const grime = white ? 1 - 0.22 * cuff : 1 + 0.35 * cuff;
+    const rub = white ? 1 + 0.04 * elbow : 1 + 0.3 * elbow;
+    c.setXYZ(
+      i,
+      c.getX(i) * k * wr * grime * rub,
+      c.getY(i) * k * wg * (white ? grime * 0.99 : grime) * rub,
+      c.getZ(i) * k * wb * (white ? 0.98 * (1 - 0.3 * cuff) : grime) * rub,
+    );
   }
   c.needsUpdate = true;
 }

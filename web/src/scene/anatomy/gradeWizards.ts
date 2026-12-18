@@ -1,4 +1,5 @@
 import * as T from "three";
+import { wizardAtlas, wizardUV } from "./wizardSurfaces";
 import type { PieceKind } from "../../core/types";
 
 /**
@@ -132,6 +133,26 @@ function source(id: string) {
     );
   return p;
 }
+/** A 1x1 canvas of a derived texture's rough final value (sRGB bytes). */
+function standIn(key: string) {
+  const rgb: Record<string, [number, number, number]> = {
+    w: [204, 197, 184],
+    b: [52, 50, 48],
+    face: [186, 142, 120],
+    // Roughness (G) ~0.94, metalness (B) 0.
+    surface: [255, 240, 0],
+  };
+  const [r, g, b] = rgb[key] ?? [160, 160, 160];
+  if (typeof document === "undefined") return undefined;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(0, 0, 1, 1);
+  }
+  return canvas;
+}
 function derived(
   id: string,
   key: string,
@@ -143,7 +164,11 @@ function derived(
   const name = id + ":" + key;
   let tex = graded.get(name);
   if (tex) return tex;
-  tex = new T.Texture();
+  // Until the scan loads, a 1x1 stand-in of about the final colour (and, for
+  // the surface map, rough and NOT metal): an empty texture samples as 0,
+  // which with the robe's metalness 1 and roughness multipliers rendered
+  // skin, cloth and staffs as black chrome for the first seconds.
+  tex = new T.Texture(standIn(key));
   tex.name = "graded-" + name;
   tex.flipY = false;
   tex.anisotropy = 4;
@@ -164,7 +189,9 @@ function derived(
       const px = data.data;
       for (let k = 0; k < px.length; k += 4) texel(px[k], px[k + 1], px[k + 2], px[k + 3], px, k);
       ctx.putImageData(data, 0, 0);
-      target.image = canvas;
+      // A new source, so WebGL allocates the full-size texture afresh rather
+      // than writing it into the stand-in's 1x1 storage.
+      target.source = new T.Source(canvas);
       target.needsUpdate = true;
     })
     .catch(() => {});
@@ -447,6 +474,21 @@ function gradeCloth(mesh: T.Mesh, white: boolean, dusty = 1) {
   color.needsUpdate = true;
   if (uv) uv.needsUpdate = true;
   const mat = mesh.material as T.MeshStandardMaterial;
+  if (mesh.name === "QueenGown" || mesh.name === "QueenSleeves") {
+    // A fine weave for the silk panels, without weathering the gilt trim.
+    const atlas = wizardAtlas();
+    const coords = new T.BufferAttribute(new Float32Array(pos.count * 2), 2);
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      coords.setXY(i, ...wizardUV("wool", 1.28 * x + 0.35 * z, 1.3 * pos.getY(i) - 0.26 * z));
+    }
+    geo.setAttribute("uv", coords);
+    mat.map = atlas.map;
+    mat.normalMap = atlas.normal;
+    mat.normalScale.setScalar(0.56);
+    mat.roughnessMap = atlas.surface;
+    mat.roughness = 0.92;
+  }
   // Wool and linen take the room light; they do not mirror it.
   mat.envMapIntensity = 1;
   mat.needsUpdate = true;

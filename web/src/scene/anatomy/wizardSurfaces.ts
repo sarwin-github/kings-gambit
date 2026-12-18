@@ -95,15 +95,34 @@ export function wizardAtlas(): WizardAtlas {
       // Fulled felt: soft, cloudy patches a few threads across.
       const felt = fbm(u, v, 16, 8, 421, 3);
       // Kept faint in tone (the relief carries the yarn): crossing streaks
-      // of any strength read as plaid at board distance.
-      const t = 0.78 + 0.05 * (warp - 0.5) + 0.03 * (weft - 0.5) + 0.05 * slub
-        + 0.06 * (nap - 0.5) + 0.04 * pill + 0.07 * (felt - 0.5) + 0.14 * (fade - 0.5);
+      // of any strength read as plaid at board distance. The single yarns
+      // (2-5px, gone in the mipmaps by board distance) may be bolder.
+      const yarn = vnoise(u * 200, v * 100, 200, 100, 423);
+      const warpFine = vnoise(u * 200, v * 15, 200, 15, 406), weftFine = vnoise(u * 28, v * 104, 28, 104, 408);
+      // Fibre clumps a centimetre or two across: what makes wool read as
+      // wool at arm's length, where single yarns are too fine to see.
+      const clump = fbm(u, v, 60, 30, 427, 2);
+      const t = 0.78 + 0.02 * (warp - 0.5) + 0.04 * (warpFine - 0.5) + 0.015 * (weft - 0.5) + 0.034 * (weftFine - 0.5)
+        + 0.06 * slub + 0.12 * (yarn - 0.5) + 0.1 * (nap - 0.5) + 0.05 * pill + 0.08 * (felt - 0.5)
+        + 0.06 * (clump - 0.5) + 0.075 * (fade - 0.5);
+      // Mends: a couple of patches of another dye lot, their edges turned
+      // under and held by a running stitch, so no garment is new-made.
+      const m = mend(u, v);
       const i = y * W + x;
-      tone[3 * i] = t * (1 - 0.16 * stain);
-      tone[3 * i + 1] = t * (1 - 0.23 * stain);
-      tone[3 * i + 2] = t * (1 - 0.34 * stain);
-      rough[i] = 0.9 + 0.06 * nap - 0.03 * slub;
-      height[i] = 0.00042 * (warp + weft) + 0.00025 * slub + 0.00012 * nap + 0.00008 * pill + 0.0001 * felt;
+      const lot = 1 + m.patch * (m.which ? -0.07 : 0.05);
+      tone[3 * i] = t * lot * (1 - 0.1 * stain) * (1 - 0.18 * m.stitch) * (1 - 0.1 * m.seam);
+      tone[3 * i + 1] = t * lot * (1 - 0.14 * stain) * (1 - 0.2 * m.stitch) * (1 - 0.1 * m.seam);
+      tone[3 * i + 2] = t * lot * (m.which ? 0.97 : 1) * (1 - 0.21 * stain) * (1 - 0.24 * m.stitch) * (1 - 0.1 * m.seam);
+      // Sheen is uneven: greasy, handled patches lie flatter and shinier,
+      // fresh nap stays matte.
+      const handled = fbm(u, v, 4, 2, 425, 3);
+      rough[i] = 0.9 + 0.06 * nap - 0.03 * slub - 0.12 * smooth(handled, 0.5, 0.8) - 0.04 * m.patch;
+      // Relief: fuzzy, matted fibre over a soft, uneven yarn, not ridges
+      // (regular ridges light up as corduroy).
+      const fuzz = fbm(u, v, 110, 55, 429, 2);
+      height[i] = 0.00022 * (warpFine + weftFine) + 0.00012 * (warp + weft) + 0.0004 * fuzz + 0.00022 * clump
+        + 0.0002 * slub + 0.00012 * nap + 0.00008 * pill + 0.0001 * felt
+        + 0.00035 * m.seam + 0.00025 * m.stitch + 0.00015 * m.patch;
     }
   const region = (): [number, number] => [0, w];
   const cav = cavity(height, W, H, 3, region, 0, w);
@@ -111,7 +130,7 @@ export function wizardAtlas(): WizardAtlas {
     for (let x = 0; x < w; x++) {
       const i = y * W + x, k = 4 * i;
       // Grime settles in the weave's hollows.
-      const ao = Math.max(0.6, Math.min(1.08, 1 + 160 * cav[i]));
+      const ao = Math.max(0.6, Math.min(1.08, 1 + 95 * cav[i]));
       albedo[k] = byteOf(tone[3 * i] * ao);
       albedo[k + 1] = byteOf(tone[3 * i + 1] * ao);
       albedo[k + 2] = byteOf(tone[3 * i + 2] * ao);
@@ -121,13 +140,44 @@ export function wizardAtlas(): WizardAtlas {
       surface[k + 2] = 0;
       surface[k + 3] = 255;
     }
-  // Relief exaggerated ~3x over true scale, as a miniature painter would.
-  normalsFrom(height, W, H, normal, 3 * DENSITY, 3 * DENSITY, region, 0, w);
+  // Relief exaggerated ~4.5x over true scale, as a miniature painter would.
+  normalsFrom(height, W, H, normal, 4.5 * DENSITY, 4.5 * DENSITY, region, 0, w);
   wizard = { map: dataTexture(albedo, W, H), surface: dataTexture(surface, W, H), normal: dataTexture(normal, W, H) };
   for (const t of Object.values(wizard)) t.name = "wizard-atlas";
   return wizard;
 }
 const byteOf = (v: number) => Math.max(0, Math.min(255, Math.round(v * 255)));
+
+/**
+ * Two mends in the wool column (u, v in 0..1 of its 512 x 256 px): `patch`
+ * inside each, `seam` the turned-under edge round it, `stitch` the dashes of
+ * the running stitch along it; `which` tells the darker patch from the paler.
+ */
+function mend(u: number, v: number) {
+  const patches: [number, number, number, number, boolean][] = [
+    // centre u, centre v, half width, half height (in u, v), darker?
+    [0.31, 0.3, 0.038, 0.085, true],
+    [0.74, 0.74, 0.03, 0.06, false],
+  ];
+  let patch = 0, seam = 0, stitch = 0, which = false;
+  for (const [cu, cv, hu, hv, dark] of patches) {
+    // Hand-cut: the edges wander a little.
+    const du = Math.abs(u - cu) - hu * (1 + 0.08 * (vnoise(v * 40, 0.5, 40, 1, 431) - 0.5));
+    const dv = Math.abs(v - cv) - hv * (1 + 0.08 * (vnoise(u * 40, 0.5, 40, 1, 433) - 0.5));
+    // Distance outside the patch, in px of the 512 x 256 column.
+    const out = Math.max(du * 512, dv * 256);
+    if (out > 4) continue;
+    const inside = out < 0 ? 1 : 0;
+    patch = Math.max(patch, smooth(-out, 0, 1.5));
+    seam = Math.max(seam, 1 - smooth(Math.abs(out + 1), 0, 2));
+    // Stitches ~3px long with ~3px gaps, 2.5px inside the edge.
+    const along = du * 512 > dv * 256 ? v * 256 : u * 512;
+    const dash = smooth(Math.sin(along * 1.05 + cu * 40), 0.1, 0.5);
+    stitch = Math.max(stitch, dash * (1 - smooth(Math.abs(out + 2.5), 0.4, 1.2)));
+    if (inside || seam > 0) which = dark;
+  }
+  return { patch, seam, stitch, which };
+}
 
 let homespun: Shared | undefined;
 export function homespunNormal(): Shared {
@@ -177,9 +227,11 @@ export function strandMaps(): StrandMaps {
       const h = 0.45 * lock + 0.4 * strand + 0.15 * fine;
       height[y * W + x] = h;
       const k = 4 * (y * W + x);
-      // Darker between locks and in the strands' shadows; a few pale hairs.
+      // Deep partings between the locks and shadow between the strands,
+      // so the beard reads as hair, not a carved shell; a few pale hairs.
       const pale = smooth(fine, 0.78, 0.92);
-      const t = Math.min(1, 0.62 + 0.38 * h + 0.18 * pale);
+      const parting = 1 - smooth(lock, 0.12, 0.42);
+      const t = Math.min(1, (0.5 + 0.5 * h + 0.2 * pale) * (1 - 0.45 * parting) * (0.86 + 0.14 * strand));
       map[k] = map[k + 1] = map[k + 2] = Math.round(255 * t);
       map[k + 3] = 255;
       surface[k] = 255;
@@ -188,7 +240,7 @@ export function strandMaps(): StrandMaps {
       surface[k + 3] = 255;
     }
   // Strong across the strands, gentle along them.
-  normalsFrom(height, W, H, normal, 2.2, 0.35, () => [0, W]);
+  normalsFrom(height, W, H, normal, 3.6, 0.45, () => [0, W]);
   const make = (bytes: Uint8Array) => {
     const t = dataTexture(bytes, W, H);
     t.wrapS = T.RepeatWrapping;
@@ -289,4 +341,31 @@ function reliefFrom(src: Uint8ClampedArray, N: number, out: Uint8Array) {
       out[k + 1] = Math.round(255 * (0.5 + 0.5 * ny));
       out[k + 2] = Math.round(255 * (0.5 + 0.5 * nz));
     }
+}
+
+const glows = new Map<number, Shared>();
+/**
+ * A matcap for self-lit glows (the bishop's fireball): brightest where a
+ * surface faces the eye, falling to black at its silhouette as
+ * facing^power. Drawn additively, a shell of it is a soft ball of light with
+ * no hard rim (an unlit shell of one colour shows as a flat disc with an
+ * edge), and it needs no custom shader, so it survives pieces.ts's cloning
+ * and dissolve like any material.
+ */
+export function glowMatcap(power: number): Shared {
+  const existing = glows.get(power);
+  if (existing) return existing;
+  const N = 64, bytes = new Uint8Array(N * N * 4);
+  for (let y = 0; y < N; y++)
+    for (let x = 0; x < N; x++) {
+      const dx = ((x + 0.5) / N) * 2 - 1, dy = ((y + 0.5) / N) * 2 - 1;
+      const facing = Math.sqrt(Math.max(0, 1 - dx * dx - dy * dy));
+      const v = Math.round(255 * Math.pow(facing, power));
+      bytes.set([v, v, v, 255], 4 * (y * N + x));
+    }
+  const t = dataTexture(bytes, N, N);
+  t.wrapT = T.ClampToEdgeWrapping;
+  t.name = "wizard-glow";
+  glows.set(power, t);
+  return t;
 }

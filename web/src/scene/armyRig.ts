@@ -1,4 +1,5 @@
 import { hasStaffHead, staffHeadCentre } from "./anatomy/staffHeads";
+import { ankleHeight, monsterPawLength } from "./anatomy/feet";
 import { CANDLE_CARRY } from "./anatomy/candle";
 import { KNIGHT_SPEAR } from "./templarArms";
 import { wizardLift } from "./portraits";
@@ -45,17 +46,21 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
     const top =
       arm || leg ? bone(m.name, arm ? torso : hips, m.position) : torso;
     // Monsters' arms are long: their elbow sits lower, where the sculpt narrows.
-    const bend = leg ? m.position.y * 0.56 : m.position.y - (army === "monsters" ? 0.19 : 0.17);
+    // Monster knees and ankle sockets use the same stretch as the leg mesh.
+    const beastLeg = leg && army === "monsters";
+    const scaleY = m.position.y / 0.419;
+    const ankleY = beastLeg ? ankleHeight(monsterPawLength(rank)) * scaleY : 0.092;
+    const bend = leg ? (beastLeg ? 0.247 * scaleY : m.position.y * 0.56) : m.position.y - (army === "monsters" ? 0.19 : 0.17);
     const lower =
       arm || leg
         ? bone(
             (arm ? "Elbow" : "Knee") + side,
             top,
-            new T.Vector3(m.position.x, bend, arm ? 0.04 : 0),
+            new T.Vector3(m.position.x, bend, arm ? 0.04 : beastLeg ? 0.026 : 0),
           )
         : crown;
     const foot = leg
-      ? bone("Foot" + side, lower, new T.Vector3(m.position.x, 0.092, 0))
+      ? bone("Foot" + side, lower, new T.Vector3(m.position.x, ankleY, beastLeg ? -0.006 : 0))
       : null;
     // A monster's claw hangs from its own wrist, so the hand can trail and
     // flop with the swing instead of riding the forearm like a splint.
@@ -90,6 +95,31 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       marker.position.copy(tip).sub(pivot);
       lower.add(marker);
     }
+    // The pawn's and rook's great helms sit across the head/torso blend, so
+    // their lower faceplates were only part head-weighted: scaleHead and any
+    // head turn bent them, and the straight centre strip no longer followed
+    // the visor. Every part wholly above the gorget goes rigidly with the head.
+    // Heights are after fitPlate (armorSurface), which lifts the torso and,
+    // for the pawn, compresses the head: the helms' lowest points land at
+    // about 0.9825 (pawn) and 0.9425 (rook), above the aventail and the
+    // collar (pawn, from about 0.92 and 0.86) and the gorget (rook, 0.93).
+    const helm =
+      army === "templars" && (rank === "p" || rank === "r") && m.name === "Torso"
+        ? partsAbove(geo, rank === "r" ? 0.935 : 0.975)
+        : null;
+    // The three wool mantles have sewn borders. Bind those to the same surface
+    // as the wool, leaving the neck, cross and shoulder clasps on the torso.
+    const mantle = geo.getAttribute("mantle");
+    const rootY = rank === "r" ? 0.61 : 0.704;
+    const hemY = rank === "r" ? 0.31 : 0.38;
+    const cloth = mantle && m.name === "Torso" ? bone("Mantle", hips, new T.Vector3(0, rootY, -0.19)) : null;
+    const hem = cloth ? [-1, 1].map(s => bones.indexOf(bone(s < 0 ? "MantleR" : "MantleL",
+      cloth, new T.Vector3(s * 0.16, hemY, -0.237)))) : null;
+    // Parts pinned to the chest (monsters.ts): the queen's wings rise past
+    // the neck but must not turn with the head. Above 1, a wing flexing on
+    // its own bone, rooted on the shoulder blade, by the excess.
+    const pin = geo.getAttribute("pin");
+    const wings = pin ? wingBones(geo, pin, torso) : null;
     for (let i = 0; i < p.count; i++) {
       const y = p.getY(i),
         k = i * 4;
@@ -117,8 +147,10 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       // Only mail flexes. The gorget stays on the chest and the entire helmet
       // follows the head, including the chin and the visor hinges.
       if (helmed && m.name === "Torso") mix = T.MathUtils.smoothstep(y, 0.977, 1.011);
+      if (helm?.[i]) mix = 1;
       if (arm && prop?.getX(i)) mix = 1;
-      const toe = foot ? 1 - T.MathUtils.smoothstep(y, 0.074, 0.143) : 0;
+      if (beastLeg) mix = 1 - T.MathUtils.smoothstep(y, bend - 0.067 * scaleY, bend + 0.065 * scaleY);
+      const toe = foot ? 1 - T.MathUtils.smoothstep(y, ankleY - 0.018, ankleY + 0.051) : 0;
       const hand = wrist ? (1 - T.MathUtils.smoothstep(y, wristY - 0.04, wristY + 0.02)) * mix : 0;
       idx[k] = bones.indexOf(top);
       idx[k + 1] = bones.indexOf(lower);
@@ -126,7 +158,33 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       weight[k] = (1 - mix) * (1 - toe);
       weight[k + 1] = (mix - hand) * (1 - toe);
       weight[k + 2] = toe + hand;
+      if (cloth && hem && mantle?.getX(i) && y < rootY + 0.11) {
+        const hang = 1 - T.MathUtils.smoothstep(y, rootY - 0.14, rootY + 0.11);
+        const free = hang * (1 - T.MathUtils.smoothstep(y, hemY - 0.115, hemY + 0.14));
+        const left = T.MathUtils.smoothstep(p.getX(i), -0.21, 0.21);
+        idx[k] = bones.indexOf(torso);
+        idx[k + 1] = bones.indexOf(cloth);
+        idx[k + 2] = hem[0];
+        idx[k + 3] = hem[1];
+        weight[k] = 1 - hang;
+        weight[k + 1] = hang - free;
+        weight[k + 2] = free * (1 - left);
+        weight[k + 3] = free * left;
+      }
+      const pinned = pin ? pin.getX(i) : 0;
+      if (pinned > 0) {
+        const wing = pinned > 1 && wings ? wings[p.getX(i) > 0 ? 0 : 1] : null;
+        const flex = wing ? pinned - 1 : 0;
+        idx[k] = bones.indexOf(top);
+        idx[k + 1] = wing ? bones.indexOf(wing) : 0;
+        idx[k + 2] = idx[k + 3] = 0;
+        weight[k] = 1 - flex;
+        weight[k + 1] = flex;
+        weight[k + 2] = weight[k + 3] = 0;
+      }
     }
+    if (pin) geo.deleteAttribute("pin");
+    geo.deleteAttribute("mantle");
     geo.deleteAttribute("prop");
     geo.setAttribute("skinIndex", new T.Uint16BufferAttribute(idx, 4));
     geo.setAttribute("skinWeight", new T.Float32BufferAttribute(weight, 4));
@@ -170,6 +228,50 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       }
     }
   }
+  // A bone for each wing, at its root on the shoulder blade (the pinned
+  // vertices nearest it), parented to the chest.
+  function wingBones(geo: T.BufferGeometry, pin: T.BufferAttribute | T.InterleavedBufferAttribute, parent: T.Bone) {
+    const p = geo.getAttribute("position");
+    const roots = [new T.Vector3(), new T.Vector3()], counts = [0, 0];
+    for (let i = 0; i < p.count; i++) {
+      const f = pin.getX(i) - 1;
+      if (f <= 0 || f > 0.03) continue;
+      const side = p.getX(i) > 0 ? 0 : 1;
+      roots[side].x += p.getX(i);
+      roots[side].y += p.getY(i);
+      roots[side].z += p.getZ(i);
+      counts[side]++;
+    }
+    if (!counts[0] || !counts[1]) return null;
+    return (["L", "R"] as const).map((s, k) => bone("Wing" + s, parent, roots[k].divideScalar(counts[k])));
+  }
+  // Resolve the chest-to-arm blend after both arm bones exist.
+  if (army === "monsters") {
+    const limb = (side: string) => {
+      const arm = bones.findIndex((b) => b.name === "Arm" + side);
+      const elbow = bones.findIndex((b) => b.name === "Elbow" + side);
+      const wrist = bones.findIndex((b) => b.name === "Wrist" + side);
+      const bend = bones[elbow].getWorldPosition(new T.Vector3()).y;
+      return { arm, elbow, wrist, bend };
+    };
+    const left = limb("L"), right = limb("R"), trunk = bones.indexOf(torso);
+    for (const geo of pieces) {
+      const blend = geo.getAttribute("shoulderBlend");
+      const idx = geo.getAttribute("skinIndex"), weights = geo.getAttribute("skinWeight");
+      const p = geo.getAttribute("position");
+      for (let i = 0; i < p.count; i++) {
+        const w = blend.getX(i);
+        if (w <= 0) continue;
+        const { arm, elbow, wrist, bend } = p.getX(i) > 0 ? left : right;
+        const y = p.getY(i);
+        const forearm = w * (1 - T.MathUtils.smoothstep(y, bend - 0.055, bend + 0.055));
+        const hand = forearm * (1 - T.MathUtils.smoothstep(y, 0.32, 0.38));
+        idx.setXYZW(i, trunk, arm, elbow, wrist);
+        weights.setXYZW(i, 1 - w, w - forearm, forearm - hand, hand);
+      }
+      geo.deleteAttribute("shoulderBlend");
+    }
+  }
   const body = new T.SkinnedMesh(mergeGeometries(pieces), parts[0].material);
   body.name = "Livery";
   scene.add(body);
@@ -204,12 +306,14 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       track("Torso.rotation[x]", times, sample(1, 0.68, 0.12)),
       track("Torso.rotation[y]", times, sample(2, -0.48, 0.2)),
       track("Torso.rotation[z]", times, sample(3, 0.52, 0.09)),
-      track("Head.rotation[y]", times, sample(2, 0.27, 0.1)),
+      // The monster muzzle crosses the neck blend. Keep the skull aligned
+      // with the jaw during idle and let the chest carry the breathing.
+      track("Head.rotation[y]", times, sample(2, army === "monsters" && !walking ? 0 : 0.27, 0.1)),
       track("Hips.position[y]", times, sample(0, walking ? 0.35 : 0.26, 0.025)),
     ];
     for (const side of ["L", "R"]) {
       const n = side === "L" ? 4 : 8;
-      const pace = heavy ? 0.69 : caster ? 0.82 : 0.88;
+      const pace = army === "monsters" ? 0.71 : heavy ? 0.69 : caster ? 0.82 : 0.88;
       const thigh = walking
         ? frames.map((f) => f[n] * pace)
         : sample(n, 0.16, 0.024);
@@ -365,12 +469,18 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       // him (anatomy/handProps): forearm forward at the chest, turned palm up
       // (elbow z), solved the same way; the arm stays out from the body so
       // the sleeve clears the capelet.
+      // The king holds his hand out a little and raised, palm up and open,
+      // his orbs hovering over it (anatomy/orbs): the ward's arm, the forearm
+      // only turned palm up (elbow y/z), solved the same way.
       const free: Arm =
         rank === "n"
           ? { x: 0.232, y: -0.411, z: 0.033, elbow: -0.217, elbowY: -0.381 }
-          : { x: 0.136, y: -0.158, z: 0.279, elbow: -0.688 };
+          : rank === "k"
+            ? { x: 0.306, y: -0.341, z: 0.237, elbow: -0.691, elbowY: -0.33 }
+            : { x: 0.136, y: -0.158, z: 0.279, elbow: -0.688 };
       arms({ R: { x: 0.24, z: -0.05, elbow: -0.04 }, L: free });
       if (rank === "n") nudge("ElbowL.rotation[z]", () => -0.936);
+      if (rank === "k") nudge("ElbowL.rotation[z]", () => -0.956);
       return;
     }
     if (army === "monsters") {
@@ -378,8 +488,10 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       // them, the head thrust forward and up to watch, the claws out before
       // the body ready to pounce.
       const ape = rank === "r";
-      legs(0.3, 0.12, 0.62, 0.5, 0.05);
-      lean(ape ? 0.1 : 0.16, 0.08, -0.14, -0.06);
+      const crouched = ape || rank === "p";
+      if (crouched) legs(0.43, 0.05, 0.66, 0.45, 0.105);
+      else legs(0.26, 0.04, 0.38, 0.24, 0.085);
+      lean(ape ? 0.1 : 0.16, 0.08, -0.14, 0);
       arms({
         L: { x: ape ? -0.2 : -0.36, z: -0.05, elbow: ape ? -0.12 : -0.3 },
         R: { x: ape ? -0.2 : -0.36, z: 0.05, elbow: ape ? -0.12 : -0.3 },
@@ -469,10 +581,16 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       nudge("Head.rotation[y]", (w) => -0.06 * Math.sin(w));
     } else {
       nudge("Torso.rotation[x]", (w) => 0.02 * Math.sin(w));
-      nudge("Head.rotation[y]", (w) => 0.12 * Math.sin(w + 0.9));
-      nudge("Head.rotation[x]", (w) => 0.03 * Math.sin(2 * w + 0.4));
+      // No independent head twist across the shared jaw and neck.
     }
     nudge("Torso.rotation[x]", () => 0.05);
+    if (bones.some((b) => b.name === "WingL"))
+      for (const [side, s] of [["L", 1], ["R", -1]] as const) {
+        // The wings breathe: the outer wing slowly opens back and lifts, a
+        // little out of step with the chest; walking, they twitch with the gait.
+        nudge("Wing" + side + ".rotation[y]", (w) => s * (walking ? 0.05 * Math.sin(2 * w + 0.4) : 0.07 * Math.sin(w + 0.8)));
+        nudge("Wing" + side + ".rotation[z]", (w) => s * (walking ? 0.03 * Math.sin(2 * w) : 0.045 * Math.sin(w + 1.6)));
+      }
     loose(tracks, times, walking);
   }
   // Follow-through: each joint below the shoulder replays the swing of the
@@ -609,4 +727,32 @@ export function strikeMotion(impact: number) {
     (row, i) => (row[2] - frames[0][2]) * 0.38 * Math.sin((i * Math.PI) / 17),
   );
   return new T.NumberKeyframeTrack("Torso.rotation[y]", t, v);
+}
+
+/** Vertices of every connected part lying wholly above `floor` (y). */
+function partsAbove(geo: T.BufferGeometry, floor: number) {
+  const p = geo.getAttribute("position"), n = p.count, index = geo.index;
+  const parent = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  const join = (a: number, b: number) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+  if (index)
+    for (let t = 0; t + 2 < index.count; t += 3) {
+      join(index.getX(t), index.getX(t + 1));
+      join(index.getX(t), index.getX(t + 2));
+    }
+  else for (let t = 0; t + 2 < n; t += 3) join(t, t + 1), join(t, t + 2);
+  const low = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    low.set(r, Math.min(low.get(r) ?? Infinity, p.getY(i)));
+  }
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = low.get(find(i))! >= floor ? 1 : 0;
+  return out;
 }

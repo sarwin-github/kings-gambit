@@ -115,7 +115,7 @@ export function MainMenu({ period, onStart, onPlayOnline, onOpenSettings, attrac
         </p>
       </div>
 
-      <div className="mc-slate mc-goldleaf mc-rise flex max-h-full w-full min-h-0 max-w-md flex-col p-5 sm:p-6">
+      <div className="mc-slate mc-goldleaf mc-rise flex max-h-full w-full min-h-0 max-w-[33.6rem] flex-col p-5 sm:p-6">
         <div className="mb-5 grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4">
           <button
             type="button"

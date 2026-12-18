@@ -1,4 +1,5 @@
 import * as T from "three";
+import { cachedValue } from "../figureCache";
 
 /**
  * The Templars' surface textures: albedo, roughness/metalness and a true
@@ -262,6 +263,10 @@ export function templarAtlas(coif: boolean): TemplarAtlas {
   const existing = atlases[key];
   if (existing) return existing;
   const W = ATLAS_W, H = ATLAS_H;
+  // The same bytes on every launch of a build: kept in the figure cache.
+  // (The mail column is rewritten in full, so either variant comes out the
+  // same whichever was made first.)
+  const out = cachedValue("templar-atlas-" + key, () => {
   if (!fields) {
     const tone = new Float32Array(W * H * 3), rough = new Float32Array(W * H), metal = new Float32Array(W * H);
     const height = new Float32Array(W * H);
@@ -291,6 +296,8 @@ export function templarAtlas(coif: boolean): TemplarAtlas {
   const out = { albedo: baked.albedo.slice(), surface: baked.surface.slice(), normal: baked.normal.slice() };
   mail(fields.set, coif);
   bake(fields, out, TEMPLAR_COLUMN.mail[0] * C, (TEMPLAR_COLUMN.mail[0] + TEMPLAR_COLUMN.mail[1]) * C);
+  return out;
+  });
 
   const atlas = {
     map: dataTexture(out.albedo, W, H),
@@ -458,13 +465,18 @@ function mail(set: Setter, coif: boolean) {
       const hit = best >= 0;
       // Restrained rust on the rivets and in some of the rings.
       const rust = hit ? Math.min(1, 0.6 * rivet * (0.4 + best) + 0.25 * smooth(best, 0.86, 1)) : 0;
-      const t = hit ? bestTone * (1 - 0.25 * rust) : 0.05;
+      // How high on its wire this texel sits: the polished crest of a ring
+      // catches a crisp glint, its flanks dull toward the gaps.
+      const crest = hit ? smooth(bestH, 0.0008, 0.0026) : 0;
+      const t = hit ? bestTone * (1 - 0.25 * rust) * (0.86 + 0.2 * crest) : 0;
+      // The gaps between rings hold oily grime and rust scale, not black.
+      const dirt = 0.5 + 0.5 * vnoise(x / 8, y / 8, C / 8, C / 8, 79);
       set(
         x0 + x, y,
-        t * (1 + 0.16 * rust),
-        t * (1 - 0.04 * rust),
-        t * (1 - 0.2 * rust),
-        hit ? 0.42 + 0.12 * best + 0.3 * rust : 0.92,
+        hit ? t * (1 + 0.16 * rust) : 0.05 + 0.025 * dirt,
+        hit ? t * (1 - 0.04 * rust) : 0.038 + 0.015 * dirt,
+        hit ? t * (1 - 0.2 * rust) : 0.028 + 0.008 * dirt,
+        hit ? 0.5 - 0.2 * crest + 0.1 * best + 0.3 * rust : 0.95,
         hit ? 1 - 0.6 * rust : 0,
         hit ? bestH : -0.004,
       );
@@ -636,6 +648,78 @@ function paint(set: Setter) {
 export type PlateSurfaces = { map: Shared; surface: Shared; normal: Shared };
 let plate: PlateSurfaces | null | undefined;
 const PS = 1024;
+// How far each texel's surface faces up (0..1), from the harness mesh.
+let plateUp: Float32Array | null = null;
+
+/**
+ * Rasterise the harness mesh into its own UV space, recording how far each
+ * texel's surface faces up. The scan was painted from the front and sides:
+ * on its upward faces (the pauldron lames, the rerebraces' tops) the paint
+ * is smeared into pale streaks, which gradePlate must not read as relief.
+ */
+function facingUp(g: T.BufferGeometry) {
+  const p = g.getAttribute("position"), uv = g.getAttribute("uv"), nrm = g.getAttribute("normal");
+  if (!uv || !nrm) return null;
+  const sum = new Float32Array(PS * PS), cnt = new Float32Array(PS * PS);
+  const index = g.index, tris = index ? index.count : p.count;
+  const at = (t: number) => (index ? index.getX(t) : t);
+  const e1 = new T.Vector3(), e2 = new T.Vector3(), fn = new T.Vector3();
+  for (let t = 0; t + 2 < tris; t += 3) {
+    const a = at(t), b = at(t + 1), c = at(t + 2);
+    e1.set(p.getX(b) - p.getX(a), p.getY(b) - p.getY(a), p.getZ(b) - p.getZ(a));
+    e2.set(p.getX(c) - p.getX(a), p.getY(c) - p.getY(a), p.getZ(c) - p.getZ(a));
+    fn.crossVectors(e1, e2).normalize();
+    // Orient by the shading normals (the scan's winding is not reliable).
+    const sy = nrm.getY(a) + nrm.getY(b) + nrm.getY(c), sx = nrm.getX(a) + nrm.getX(b) + nrm.getX(c), sz = nrm.getZ(a) + nrm.getZ(b) + nrm.getZ(c);
+    if (fn.x * sx + fn.y * sy + fn.z * sz < 0) fn.negate();
+    const up = Math.max(0, fn.y);
+    const ax = uv.getX(a) * PS, ay = uv.getY(a) * PS, bx = uv.getX(b) * PS, by = uv.getY(b) * PS;
+    const cx = uv.getX(c) * PS, cy = uv.getY(c) * PS;
+    const d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+    if (Math.abs(d) < 1e-9) continue;
+    const x0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), x1 = Math.min(PS - 1, Math.ceil(Math.max(ax, bx, cx)));
+    const y0 = Math.max(0, Math.floor(Math.min(ay, by, cy))), y1 = Math.min(PS - 1, Math.ceil(Math.max(ay, by, cy)));
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        const px = x + 0.5, py = y + 0.5;
+        const l1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / d;
+        const l2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / d;
+        if (l1 < -0.02 || l2 < -0.02 || 1 - l1 - l2 < -0.02) continue;
+        sum[y * PS + x] += up;
+        cnt[y * PS + x]++;
+      }
+  }
+  // Average, then grow into the gutters and soften so no seam shows.
+  let out = new Float32Array(PS * PS), has = new Uint8Array(PS * PS);
+  for (let i = 0; i < PS * PS; i++) if (cnt[i]) (out[i] = sum[i] / cnt[i]), (has[i] = 1);
+  for (let pass = 0; pass < 4; pass++) {
+    const next = out.slice(), grown = has.slice();
+    for (let y = 1; y < PS - 1; y++)
+      for (let x = 1; x < PS - 1; x++) {
+        const i = y * PS + x;
+        if (has[i]) continue;
+        let s = 0, c = 0;
+        for (const j of [i - 1, i + 1, i - PS, i + PS]) if (has[j]) (s += out[j]), c++;
+        if (c) (next[i] = s / c), (grown[i] = 1);
+      }
+    out = next;
+    has = grown;
+  }
+  const soft = new Float32Array(PS * PS);
+  for (let y = 0; y < PS; y++)
+    for (let x = 0; x < PS; x++) {
+      let s = 0, c = 0;
+      for (let dy = -2; dy <= 2; dy++)
+        for (let dx = -2; dx <= 2; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= PS || yy >= PS) continue;
+          s += out[yy * PS + xx];
+          c++;
+        }
+      soft[y * PS + x] = s / c;
+    }
+  return soft;
+}
 
 /**
  * Albedo, roughness/metalness and normals for the scanned plate harness,
@@ -646,9 +730,11 @@ const PS = 1024;
  * and brass are told apart by hue, and the relief comes from the paint's
  * own detail plus planishing dimples. Returns null outside a browser.
  */
-export function plateSurfaces(): PlateSurfaces | null {
+export function plateSurfaces(harness?: T.BufferGeometry): PlateSurfaces | null {
   if (plate !== undefined) return plate;
   if (typeof document === "undefined" || typeof Image === "undefined") return (plate = null);
+  // The mask is read when the scan loads, after this first call.
+  if (harness && !plateUp) plateUp = facingUp(harness);
   const map = new Uint8Array(PS * PS * 4), surface = new Uint8Array(PS * PS * 4), normal = new Uint8Array(PS * PS * 4);
   for (let i = 0; i < PS * PS; i++) {
     normal.set([128, 128, 255, 255], 4 * i);
@@ -734,8 +820,10 @@ function gradePlate(src: Uint8ClampedArray, map: Uint8Array, surface: Uint8Array
       if (!inside[i]) continue;
       const u = x / PS, v = y / PS;
       // Painted relief: the scan's highlights sit on raised edges and its
-      // shadows in grooves, so a high-passed value reads as shape.
-      let hh = (lum[i] - mean[i]) * 0.5;
+      // shadows in grooves, so a high-passed value reads as shape. Not on
+      // its upward faces, where that paint is smeared streaks (crushed foil).
+      const flat = plateUp ? smooth(plateUp[i], 0.35, 0.8) : 0;
+      let hh = (lum[i] - mean[i]) * 0.5 * (1 - 0.65 * flat);
       if (kind[i] === STEEL) {
         const cell = voronoi(u * 220, v * 220, 220, 220, 5);
         hh += 0.02 * (0.5 + cell.id) * Math.min(1, cell.f1 * cell.f1 * 2.2);
@@ -766,8 +854,14 @@ function gradePlate(src: Uint8ClampedArray, map: Uint8Array, surface: Uint8Array
       nx /= l; ny /= l; nz /= l;
       normal.set([byte(0.5 + 0.5 * nx), byte(0.5 + 0.5 * ny), byte(0.5 + 0.5 * nz), 255], k);
 
-      const r = toLinear(src[k] / 255), g = toLinear(src[k + 1] / 255), b = toLinear(src[k + 2] / 255);
+      let r = toLinear(src[k] / 255), g = toLinear(src[k + 1] / 255), b = toLinear(src[k + 2] / 255);
       const u = x / PS, v = y / PS;
+      // Upward faces: the paint's local mean instead of its smeared streaks.
+      const flat = plateUp ? smooth(plateUp[i], 0.35, 0.8) : 0;
+      if (flat > 0 && kind[i] === STEEL && lum[i] > 0) {
+        const k2 = 1 + flat * (toLinear(broad[i]) / Math.max(1e-4, toLinear(lum[i])) - 1);
+        r *= k2; g *= k2; b *= k2;
+      }
       const mottle = fbm(u, v, 12, 12, 21, 3);
       const grime = Math.max(0, broad[i] - lum[i]) * 3; // darker than its surroundings
       let R = r, G = g, B = b, rough = 0.7, metal = 0;
@@ -775,14 +869,17 @@ function gradePlate(src: Uint8ClampedArray, map: Uint8Array, surface: Uint8Array
         // Forged iron's reflectance (linear ~0.2-0.5), keeping the paint's
         // variation: dark seams and grime stay dark, edges come up bright.
         const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        const lifted = 0.045 + 1.5 * l;
+        // Forged iron, not chrome: a soft knee keeps the paint's brightest
+        // strokes from lifting past polished steel's reflectance.
+        const raw = 0.045 + 1.5 * l;
+        const lifted = raw < 0.42 ? raw : 0.42 + (raw - 0.42) * 0.3;
         const s = lifted / Math.max(l, 1e-4);
         const grey = lifted;
         // Mostly neutral: blued scan tint kept faintly.
         R = (r * s * 0.35 + grey * 0.65) * (0.97 + 0.04 * mottle);
         G = (g * s * 0.35 + grey * 0.65) * (0.97 + 0.04 * mottle);
         B = (b * s * 0.35 + grey * 0.65) * (0.97 + 0.03 * mottle);
-        rough = 0.5 + 0.2 * mottle + 0.25 * Math.min(1, grime);
+        rough = 0.5 + 0.2 * mottle + 0.25 * Math.min(1, grime) + 0.12 * flat;
         metal = 1 - 0.5 * Math.min(1, grime);
       } else if (kind[i] === BRASS) {
         R = r * 1.4; G = g * 1.3; B = b * 1.1;
@@ -818,6 +915,88 @@ export function woolNormal(): Shared {
   woolTex.wrapS = T.RepeatWrapping;
   woolTex.repeat.set(5, 5);
   return woolTex;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Heavy fulled wool for the order's capes (gradeTemplars capeWool).
+
+/** World units covered by one capeWool() tile, both ways. */
+export const CAPE_TILE = 0.24;
+export type CapeWool = { map: Shared; surface: Shared; normal: Shared };
+let capeTex: CapeWool | undefined;
+/**
+ * A tiling patch of heavy cape wool: a 2/2 twill of threads of uneven
+ * thickness, its floats rounded and their ends tucked; a raised nap that
+ * blurs the weave in fulled patches; slubbed weft and a few pills; and
+ * broad, uneven dye. Albedo is a near-neutral multiplier (about 0.9): the
+ * side's colour, the folds' shading, grime and wear ride in the vertex
+ * colours. `surface` carries roughness in G (soft and varied, so the nap
+ * takes a dull sheen where it lies flat) and 0 metalness in B.
+ * Independent of everything above: the atlas and woolNormal() are unchanged.
+ */
+export function capeWool(): CapeWool {
+  if (capeTex) return capeTex;
+  const S = 512, N = 112;
+  const height = new Float32Array(S * S), tone = new Float32Array(S * S * 3), rough = new Float32Array(S * S);
+  for (let y = 0; y < S; y++)
+    for (let x = 0; x < S; x++) {
+      const u = x / S, v = y / S;
+      const tu = u * N, tv = v * N;
+      const iu = Math.floor(tu), iv = Math.floor(tv), fu = tu - iu, fv = tv - iv;
+      // Each thread's thickness wanders along its length.
+      const warpW = 0.7 + 0.6 * vnoise(iu, v * 7, N, 7, 41);
+      const weftW = 0.7 + 0.6 * vnoise(u * 7, iv, 7, N, 43);
+      const step = (iu + iv) & 3;
+      let weave: number;
+      if (step < 2) {
+        // Warp float over two picks: rounded across, tapering at its ends.
+        const s = (step + fv) / 2;
+        weave = warpW * Math.sin(Math.PI * fu) ** 0.6 * Math.sin(Math.PI * s) ** 0.5;
+      } else {
+        const s = (step - 2 + fu) / 2;
+        weave = weftW * Math.sin(Math.PI * fv) ** 0.6 * Math.sin(Math.PI * s) ** 0.5;
+      }
+      // Fulled patches: the nap stands up and hides the weave.
+      const nap = smooth(fbm(u, v, 5, 5, 45, 4), 0.38, 0.72);
+      const fuzz = 0.65 * vnoise(u * 256, v * 256, 256, 256, 47) + 0.35 * vnoise(u * 512, v * 512, 512, 512, 49);
+      // Slubs: short, thick lengths of weft.
+      const slub = smooth(vnoise(u * 9, tv, 9, N, 51), 0.8, 0.96);
+      // Pills: little balls of matted fibre.
+      const cell = voronoi(u * 36, v * 36, 36, 36, 53);
+      const pill = cell.id > 0.82 ? 1 - smooth(cell.f1, 0.05, 0.16) : 0;
+      const dye = fbm(u, v, 3, 3, 55, 4), hue = fbm(u, v, 2, 2, 57, 3);
+      const relief = weave * (1 - 0.55 * nap);
+      height[y * S + x] = 0.6 * relief + 0.22 * fuzz * (0.4 + 0.6 * nap) + 0.4 * slub + 0.5 * pill;
+      const t = 0.9 + 0.06 * (relief - 0.45) + 0.035 * (fuzz - 0.5) + 0.04 * slub + 0.03 * pill + 0.1 * (dye - 0.5);
+      const k = 3 * (y * S + x);
+      tone[k] = t * (1 + 0.03 * (hue - 0.5));
+      tone[k + 1] = t;
+      tone[k + 2] = t * (1 - 0.05 * (hue - 0.5));
+      // Floats on top lie flat and catch a little light; the nap is dull.
+      rough[y * S + x] = 0.8 + 0.12 * nap + 0.05 * fuzz - 0.07 * relief;
+    }
+  const map = new Uint8Array(S * S * 4), surface = new Uint8Array(S * S * 4), normal = new Uint8Array(S * S * 4);
+  const strength = 1.7;
+  for (let y = 0; y < S; y++)
+    for (let x = 0; x < S; x++) {
+      const i = y * S + x, k = 4 * i;
+      // Seamless both ways (normalsFrom clamps x at a region's edge).
+      const dx = (height[y * S + ((x + 1) % S)] - height[y * S + ((x - 1 + S) % S)]) / 2;
+      const dy = (height[((y + 1) % S) * S + x] - height[((y - 1 + S) % S) * S + x]) / 2;
+      let nx = -strength * dx, ny = -strength * dy, nz = 1;
+      const l = Math.hypot(nx, ny, nz);
+      nx /= l; ny /= l; nz /= l;
+      normal.set([byte(0.5 + 0.5 * nx), byte(0.5 + 0.5 * ny), byte(0.5 + 0.5 * nz), 255], k);
+      map.set([byte(tone[3 * i]), byte(tone[3 * i + 1]), byte(tone[3 * i + 2]), 255], k);
+      surface.set([255, byte(Math.min(0.97, rough[i])), 0, 255], k);
+    }
+  const make = (bytes: Uint8Array) => {
+    const t = dataTexture(bytes, S, S);
+    t.wrapS = T.RepeatWrapping;
+    return t;
+  };
+  capeTex = { map: make(map), surface: make(surface), normal: make(normal) };
+  return capeTex;
 }
 
 // ---------------------------------------------------------------------------

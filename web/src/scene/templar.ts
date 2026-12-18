@@ -4,7 +4,6 @@ import { templarHand } from "./templarArms";
 import { ladyArm } from "./anatomy/ladySleeve";
 import { LADY_SKIN } from "./anatomy/ladyBodice";
 import { PAINT_SENTINEL } from "./anatomy/templarSurfaces";
-import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import * as T from "three";
 import type { Faction, PieceKind } from "../core/types";
 
@@ -34,29 +33,60 @@ export interface Tools {
 // parts so a riveted suit costs the same number of draws as a plain one.
 // Drape the mail mantle from the throat onto the shoulders. U runs along
 // the cloth and V wraps around the neck, with the seam hidden at the nape.
-function mailCollar(add: Tools["add"], light: boolean, binding: number) {
-  // Height, half width, depth, forward offset and drop at the breastbone.
-  const profile = [
-    [0.818, 0.17, 0.14, 0.039, 0.034],
-    [0.824, 0.163, 0.136, 0.039, 0.032],
-    [0.837, 0.148, 0.124, 0.036, 0.025],
-    [0.846, 0.125, 0.106, 0.031, 0.014],
-    [0.855, 0.098, 0.084, 0.021, 0.006],
-    [0.863, 0.084, 0.076, 0.016, 0.002],
-    [0.881, 0.082, 0.071, 0.006, 0],
-    [0.907, 0.078, 0.068, 0.006, 0],
-    [0.943, 0.077, 0.062, 0.008, 0],
+function mailCollar(add: Tools["add"], light: boolean, binding: number | null) {
+  // Over a real neck: height, half width, depth to the front and to the
+  // back, forward offset, and drop at the breastbone. The hem (first two
+  // rows) seats on the shirt or cuirass and is unchanged; above it the mail
+  // sweeps in over the trapezius, sags (concave) to the narrowest point under
+  // the jaw and flares a little into the helm. The neck leans forward (about
+  // 15 degrees): the nape curves in and up while the throat comes forward.
+  const control = [
+    [0.818, 0.17, 0.14, 0.14, 0.039, 0.034],
+    [0.824, 0.163, 0.136, 0.136, 0.039, 0.032],
+    [0.836, 0.147, 0.125, 0.123, 0.036, 0.025],
+    [0.847, 0.122, 0.105, 0.1, 0.03, 0.013],
+    [0.857, 0.098, 0.085, 0.079, 0.022, 0.005],
+    [0.868, 0.085, 0.074, 0.071, 0.016, 0.001],
+    [0.889, 0.079, 0.067, 0.066, 0.014, 0],
+    [0.913, 0.075, 0.066, 0.061, 0.016, 0],
+    [0.943, 0.077, 0.068, 0.058, 0.019, 0],
   ];
-  const cols = 64, pos: number[] = [], uv: number[] = [], tri: number[] = [];
+  // Catmull-Rom through the table, so the sweep has no terraces.
+  const at = (y: number) => {
+    let k = 0;
+    while (k < control.length - 2 && y > control[k + 1][0]) k++;
+    const p0 = control[Math.max(0, k - 1)], p1 = control[k], p2 = control[k + 1], p3 = control[Math.min(control.length - 1, k + 2)];
+    const t = (y - p1[0]) / (p2[0] - p1[0]);
+    return p1.map((_, m) =>
+      0.5 * (2 * p1[m] + (p2[m] - p0[m]) * t + (2 * p0[m] - 5 * p1[m] + 4 * p2[m] - p3[m]) * t * t + (3 * p1[m] - p0[m] - 3 * p2[m] + p3[m]) * t * t * t),
+    );
+  };
+  const bell = (d: number, w: number) => Math.exp(-((d / w) ** 2));
+  const rows = [0.818, 0.824, ...Array.from({ length: 34 }, (_, j) => 0.824 + (0.119 * (j + 1)) / 34)];
+  const cols = 64, pos: number[] = [], uv: number[] = [], tri: number[] = [], shade: number[] = [];
   const hem: T.Vector3[] = [];
   const distance = new Float32Array(cols + 1);
-  for (const [j, [y, width, depth, z, drop]] of profile.entries()) {
+  for (const [j, y] of rows.entries()) {
+    const [, width, front, back, z, drop] = at(y);
     for (let i = 0; i <= cols; i++) {
       const a = Math.PI * (2 * i / cols - 1), c = Math.cos(a), s = Math.sin(a);
-      const gather = 0.0024 * Math.sin(11 * a + 0.4 * j) + 0.0014 * Math.sin(7 * a - 0.8 * j);
-      const v = new T.Vector3((width + gather) * s,
-        y - drop * Math.max(0, c) ** 3 + 0.0015 * Math.cos(6 * a + j * 0.5),
-        z + (depth + gather) * c);
+      const fore = Math.max(0, c), side = s * s;
+      // Long sagging folds hanging from the jaw to the shoulders.
+      const gather = (0.0024 * Math.sin(11 * a + 0.4 * j) + 0.0014 * Math.sin(7 * a - 0.8 * j)) *
+        (0.6 + 0.4 * T.MathUtils.smoothstep(y, 0.84, 0.9));
+      // Mail bunched in soft rolls at the throat, and rippling where it
+      // breaks over the shoulder.
+      const throat = 0.0021 * Math.sin((2 * Math.PI * (y - 0.868)) / 0.019 + 0.5 * a) * fore * fore *
+        T.MathUtils.smoothstep(y, 0.862, 0.875) * (1 - T.MathUtils.smoothstep(y, 0.925, 0.94));
+      const shoulder = 0.0016 * Math.sin((2 * Math.PI * (y - 0.828)) / 0.012 + 2 * a) * side * bell(y - 0.842, 0.011);
+      // The larynx under the mail, and the notch between the collarbones.
+      const larynx = 0.0042 * fore ** 16 * bell(y - 0.902, 0.009);
+      const notch = -0.0045 * fore ** 10 * bell(y - 0.861, 0.006);
+      const bump = gather + throat + shoulder;
+      const depth = (c > 0 ? front : back) + bump + larynx + notch;
+      const v = new T.Vector3((width + bump) * s,
+        y - drop * fore ** 3 + 0.0015 * Math.cos(6 * a + j * 0.5),
+        z + depth * c);
       if (!j && i < cols) hem.push(v);
       if (j) {
         const k = (j - 1) * (cols + 1) + i;
@@ -67,14 +97,22 @@ function mailCollar(add: Tools["add"], light: boolean, binding: number) {
       // v + 64: a tag (the atlas repeats in v) that keeps these surface-
       // following UVs through the final grade (anatomy/gradeTemplars).
       uv.push(0.511 + Math.min(0.225, distance[i] * 0.98), 64 + 3 * i / cols);
+      // Occlusion: the fold troughs, the crease above the larynx, and the
+      // band shut in under the helm's rim and the chin.
+      shade.push(
+        Math.max(0.62, 1 + 60 * Math.min(0, bump) + 30 * Math.min(0, notch)) *
+          (1 - 0.22 * T.MathUtils.smoothstep(y, 0.915, 0.943) * (0.6 + 0.4 * fore)),
+      );
     }
   }
   const g = new T.BufferGeometry();
   g.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
   g.setAttribute("mailUV", new T.Float32BufferAttribute(uv, 2));
+  g.setAttribute("drapeShade", new T.Float32BufferAttribute(shade, 1));
   g.setIndex(tri);
   g.computeVertexNormals();
   add(g, light ? 0x979894 : 0x65666a, 0, 0, 0);
+  if (binding === null) return;
   const seam = new T.CatmullRomCurve3(hem, true);
   add(new T.TubeGeometry(seam, 96, 0.0055, 8, true), binding, 0, 0, 0);
 }
@@ -240,14 +278,26 @@ export function templar(
     sculpt(
       mail,
       [
-        [0.308, 0.184, 0.133],
-        [0.405, 0.172, 0.12],
+        [0.308, 0.17, 0.125],
+        [0.405, 0.16, 0.112],
         [0.52, 0.135, 0.103],
       ],
       0,
       0,
-      0.045,
+      // Smooth, and inside the tassets: fluted, its lobes poked out between
+      // the lames as black teeth.
+      0,
       32,
+    );
+    // The padded hose closing the skirt underneath: from the feet (and in
+    // death) the mail's flat bottom read as a black hole.
+    // A shallow dome (rim at 0.305, 1.2 cm deep), not a flat fan.
+    add(
+      new T.SphereGeometry(1, 32, 4, 0, 2 * Math.PI, Math.PI - 0.6, 0.6).scale(0.164 / Math.sin(0.6), 0.069, 0.12 / Math.sin(0.6)),
+      lining,
+      0,
+      0.305 + 0.069 * Math.cos(0.6),
+      0,
     );
     for (const s of [-1, 1])
       for (let j = 0; j < 2; j++) {
@@ -261,7 +311,17 @@ export function templar(
           ],
           s * 0.112,
         );
-        rim(y, w, 0.172, edge, s * 0.112);
+        // A turned lower edge: tucked in above and below the lip so it does
+        // not lie on the lame (rim()'s 2% taper did, and flickered).
+        sculpt(
+          edge,
+          [
+            [y - 0.004, w - 0.008, 0.158],
+            [y, w + 0.003, 0.175],
+            [y + 0.006, w - 0.006, 0.163],
+          ],
+          s * 0.112,
+        );
       }
     // A fitted cuirass: narrow at the waist, swelling to a broad,
     // pigeon-breasted chest.
@@ -279,79 +339,167 @@ export function templar(
     sculpt(iron, breast, 0, 0, 0, 48);
     // No separate ridge tube down the centre: any thin tube is caught by the
     // edge-wear bake and read as a white wire, whatever its colour.
-    // Rolled edge at the neck, and a red cross on the breast.
-    rim(0.873, 0.192, 0.144, edge, 0, -0.004, 0.006);
+    // The gorget's flange covers the neck edge (no rolled rim here: it and
+    // the gorget's two rims stacked and flickered); a red cross on the breast.
+    // Two rounded lames banding the belly under the breast, like the helm's bulb.
+    for (const [y, w, d, z] of [
+      [0.578, 0.244, 0.192, 0.012],
+      [0.543, 0.229, 0.183, 0.008],
+      [0.508, 0.217, 0.176, 0.005],
+    ]) {
+      rim(y, w, d, iron, 0, z, 0.014);
+      rim(y + 0.011, w - 0.001, d - 0.001, shade, 0, z, 0.003);
+    }
     cross(0, 0.69, 0.222, 0.08, 0x7d1d1d);
-    // A flared fauld at the hips, which the leg tassets hang beneath.
+    // A flared fauld at the hips, which the leg tassets hang beneath. Rings
+    // run bottom to top (sculpt's winding): listed top down, the plate faced
+    // inward and vanished, leaving its rolled edge floating like a hoop.
     sculpt(
       iron,
       [
-        [0.474, 0.214, 0.171],
-        [0.44, 0.238, 0.188],
         [0.402, 0.268, 0.21],
+        [0.44, 0.238, 0.188],
+        [0.474, 0.214, 0.171],
       ],
       0,
       0,
       0,
       48,
     );
-    rim(0.402, 0.268, 0.21, edge, 0, 0, 0.006);
+    // Its rolled lower edge: tucked in above, swelling just proud at the lip.
+    sculpt(
+      edge,
+      [
+        [0.398, 0.262, 0.204],
+        [0.402, 0.272, 0.214],
+        [0.408, 0.258, 0.2],
+      ],
+      0,
+      0,
+      0,
+      48,
+    );
     rim(0.478, 0.218, 0.176, hide, 0, 0, 0.014);
     studs(0.478, 0.22, 0.178);
-    // An iron gorget of two lames closes the neck.
-    rim(0.877, 0.17, 0.14, iron, 0, 0, 0.018);
-    rim(0.898, 0.152, 0.126, edge, 0, 0, 0.01);
+    // One iron gorget closes the neck: a flange lapping over the breast's
+    // neck edge, stepping in to a collar the helm sits in, with one turned
+    // rim at the top. Each surface crosses its neighbour at an angle, never
+    // lying on it, so nothing z-fights.
+    sculpt(
+      iron,
+      [
+        [0.858, 0.2, 0.15, 0, -0.003],
+        [0.872, 0.198, 0.148, 0, -0.003],
+        [0.88, 0.19, 0.143, 0, -0.002],
+        [0.886, 0.165, 0.13, 0, 0],
+        [0.9, 0.152, 0.124, 0, 0.004],
+        [0.906, 0.146, 0.12, 0, 0.006],
+      ],
+      0,
+      0,
+      0,
+      48,
+    );
+    sculpt(
+      edge,
+      [
+        [0.899, 0.146, 0.117, 0, 0.005],
+        [0.904, 0.156, 0.128, 0, 0.006],
+        [0.909, 0.14, 0.114, 0, 0.006],
+      ],
+      0,
+      0,
+      0,
+      48,
+    );
     // Keep the fluted back plate exposed.
-    // The helm, narrower than the shoulders: a pointed bascinet.
-    const hr = 0.82;
+    // The helm: a heavy, onion-domed great helm. A round face swelling out
+    // from the gorget, a narrow eye slit under a jutting brow, then a fluted
+    // bulb that draws in to a small pointed finial.
+    const hz = 0.022;
     sculpt(
       iron,
       [
-        [0.902, 0.126, 0.121],
-        [0.94, 0.169 * hr, 0.16 * hr],
-        [1.019, 0.206 * hr, 0.198 * hr],
-        [1.049, 0.209 * hr, 0.2 * hr],
+        [0.902, 0.128, 0.122],
+        [0.926, 0.16, 0.153],
+        [0.952, 0.184, 0.176],
+        [0.976, 0.193, 0.185],
+        [0.988, 0.193, 0.185],
+        // The visor's lip, the slit's groove, and the brow above it.
+        [0.995, 0.19, 0.182],
+        [0.998, 0.174, 0.167],
+        [1.012, 0.174, 0.167],
+        [1.016, 0.194, 0.186],
+        [1.026, 0.197, 0.189],
+        [1.046, 0.195, 0.187],
+        [1.062, 0.19, 0.182],
       ],
       0,
+      hz,
       0,
-      0.021,
       64,
     );
-    rim(1.046, 0.216 * hr, 0.207 * hr, voidColor, 0, 0, 0.016);
-    sculpt(
-      iron,
-      [
-        [1.056, 0.221 * hr, 0.216 * hr],
-        [1.098, 0.215 * hr, 0.21 * hr],
-        [1.154, 0.18 * hr, 0.173 * hr],
-        [1.205, 0.122 * hr, 0.12 * hr],
-        [1.25, 0.05 * hr, 0.05 * hr],
-        [1.3, 0.006, 0.006],
-      ],
-      0,
-      0,
-      0.026,
-      64,
-    );
-    rim(1.06, 0.227 * hr, 0.219 * hr);
-    studs(1.081, 0.22 * hr, 0.216 * hr, 0, 16);
-    for (let i = -4; i <= 4; i++) {
-      const a = i * 0.23;
-      for (let j = 0; j < 2; j++)
-        add(
-          new T.SphereGeometry(0.008, 6, 4),
-          voidColor,
-          (0.2 - j * 0.011) * hr * Math.sin(a),
-          1.012 - j * 0.029,
-          (0.197 - j * 0.013) * hr * Math.cos(a),
-        );
+    // The eye slit: dark only across the face; behind, the groove is the
+    // seam where the visor meets the bowl.
+    {
+      const pos: number[] = [], idx: number[] = [], n = 28, A = 1.05;
+      for (let i = 0; i <= n; i++) {
+        const a = -A + (2 * A * i) / n;
+        for (const y of [0.9985, 1.0115]) pos.push(0.1755 * Math.sin(a), y, hz + 0.1685 * Math.cos(a));
+        if (i) {
+          const p0 = (i - 1) * 2, p1 = p0 + 2;
+          idx.push(p0, p1, p0 + 1, p1, p1 + 1, p0 + 1);
+        }
+      }
+      const slit = new T.BufferGeometry();
+      slit.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+      slit.setIndex(idx);
+      slit.computeVertexNormals();
+      add(slit, voidColor, 0, 0, 0);
     }
-    // Carry the team color over the shoulder plates and under the collar.
+    // Breaths pierced low on the right cheek of the visor.
+    for (let i = 0; i < 5; i++) {
+      const a = -0.75 + i * 0.11;
+      for (let j = 0; j < 2; j++)
+        add(new T.SphereGeometry(0.0055, 6, 4), voidColor, 0.183 * Math.sin(a), 0.966 - j * 0.02, hz + 0.175 * Math.cos(a) - 0.002);
+    }
+    // The bulb: fluted gores drawing in to the finial.
+    rim(1.062, 0.196, 0.188, edge, 0, hz, 0.007);
+    sculpt(
+      iron,
+      [
+        [1.062, 0.19, 0.182],
+        [1.08, 0.196, 0.188],
+        [1.1, 0.19, 0.182],
+        [1.124, 0.166, 0.159],
+        [1.148, 0.126, 0.121],
+        [1.17, 0.082, 0.079],
+        [1.188, 0.048, 0.046],
+        [1.206, 0.027, 0.026],
+        [1.224, 0.016, 0.016],
+        [1.24, 0.01, 0.01],
+      ],
+      0,
+      hz,
+      0.03,
+      64,
+    );
+    for (let i = 0; i < 14; i++) {
+      const a = (2 * Math.PI * i) / 14;
+      add(new T.IcosahedronGeometry(0.008, 0), brass, 0.159 * Math.sin(a), 0.93, hz + 0.152 * Math.cos(a));
+    }
+    add(new T.SphereGeometry(0.016, 12, 8), brass, 0, 1.242, hz);
+    add(new T.ConeGeometry(0.0075, 0.04, 10).translate(0, 0.02, 0), iron, 0, 1.253, hz);
+    // The order's white flap: tucked under the belt, it falls over the
+    // fauld's flared edge and hangs straight in front of the tassets.
     sculpt(fabric, [
-      [0.306, 0.079, 0.015, 0, 0.175],
-      [0.446, 0.099, 0.016, 0, 0.196],
+      [0.3, 0.094, 0.011, 0, 0.222],
+      [0.408, 0.1, 0.011, 0, 0.227],
+      [0.445, 0.096, 0.011, 0, 0.206],
+      [0.462, 0.092, 0.011, 0, 0.192],
+      [0.478, 0.088, 0.011, 0, 0.16],
     ]);
-    cross(0, 0.388, 0.218, 0.064);
+    cross(0, 0.358, 0.233, 0.05);
     // Like the rest of the order, the rook wears the white mantle.
     knightCape(add, light);
   } else {
@@ -367,6 +515,10 @@ export function templar(
           [0.71, 0.204, 0.191, 0, 0.022],
           [0.774, 0.204, 0.17, 0, 0.023],
           [0.803, 0.168, 0.15, 0, 0.023],
+          // Sloping in over the shoulders under the aventail: a flat top
+          // smeared the mail into a row of streaks seen from above.
+          [0.824, 0.124, 0.11, 0, 0.022],
+          [0.84, 0.09, 0.079, 0, 0.022],
         ],
         0,
         0,
@@ -427,55 +579,80 @@ export function templar(
       }
       mailCollar(add, light, plate);
     }
-    if (pawn) cross(0, 0.695, 0.218, 0.074);
-    if (pawn) knightCape(add, light, "p");
+    // (No cross on the pawn's bare mail: half hidden by the shield it read
+    // as a grey tab poking through. The shield and mantle carry his cross.)
+    // The knight wears the pawn's shoulder-hung mantle in place of the
+    // scan's cape (portraits dress), under his mail collar and pauldrons.
+    if (pawn || rank === "n") knightCape(add, light, rank === "n" ? "n" : "p");
     // The pawn's aventail: the same bright riveted mail as his hauberk (the
     // dark rook mail read as a black, empty neck under the great helm).
-    if (pawn)
-      sculpt(light ? 0xb7b8b7 : 0x646771, [
-        [0.788, 0.11, 0.087, 0, 0.022],
-        [0.851, 0.094, 0.078, 0, 0.021],
-        [0.923, 0.085, 0.079, 0, 0.019],
-      ]);
+    // A plain tube here left the mail as loose rings between helm and shirt,
+    // and its texture, projected by height, smeared into spikes wherever it
+    // faced up. The draped collar follows the surface (its own mail UVs).
+    // Bound in steel like the knight's, so the mail ends in a finished edge
+    // where it runs over the shoulder under the spaulder.
+    if (pawn) mailCollar(add, light, light ? 0x777873 : 0x47484b);
 
     // The textured helm sits in a raised gorget. Royal heads have open faces.
 
     if (pawn) {
       // Taper the cheek plates into a central ridge and roll the two rims.
-      const shell = (rows: [number, number, number][], color: number) => {
+      // `open`: leave the top row's band unfaced across the front, to that
+      // angle each side (the sight).
+      const shell = (rows: [number, number, number][], color: number, open = 0) => {
+        // Fine enough round that the crown plate's reflection is not cut
+        // into a fan of facets seen from above.
+        const N = 72;
         const points: number[] = [],
           tri: number[] = [];
         for (const [j, [h, w, d]] of rows.entries())
-          for (let i = 0; i < 40; i++) {
-            const a = (i * Math.PI) / 20,
+          for (let i = 0; i < N; i++) {
+            const a = (2 * i * Math.PI) / N,
               c = Math.cos(a),
               x = Math.sin(a),
               front = Math.max(c, 0);
             points.push(
               w * x,
               h - 0.026 * front ** 5 * Math.max(0, 1 - (h - 0.9) * 5),
-              0.017 + d * c + 0.024 * front ** 8,
+              // The visor's ridge, on the face only: carried over the crown
+              // it pulled the plate's centre forward into a crease.
+              0.017 + d * c + 0.024 * front ** 8 * T.MathUtils.clamp((1.122 - h) / 0.03, 0, 1),
             );
-            if (j) {
-              const l = (j - 1) * 40 + i,
-                k = (j - 1) * 40 + ((i + 1) % 40);
-              tri.push(l, k, l + 40, k, k + 40, l + 40);
+            const mid = Math.PI - Math.abs(Math.PI - (2 * (i + 0.5) * Math.PI) / N);
+            if (j && !(open && j === rows.length - 1 && mid < open)) {
+              const l = (j - 1) * N + i,
+                k = (j - 1) * N + ((i + 1) % N);
+              tri.push(l, k, l + N, k, k + N, l + N);
             }
           }
         const g = new T.BufferGeometry();
         g.setAttribute("position", new T.Float32BufferAttribute(points, 3));
         g.setIndex(tri);
         g.computeVertexNormals();
+        // A closed crown's last ring is one point: give it one normal, not
+        // a fan of them that shaded the plate in radial streaks.
+        const last = rows[rows.length - 1];
+        if (last[1] < 0.002) {
+          const n = g.getAttribute("normal");
+          for (let i = 0; i < N; i++) n.setXYZ((rows.length - 1) * N + i, 0, 1, 0);
+        }
         add(g, color, 0, 0, 0);
       };
+      // The sight: open across the face only, as on the bishop's helm (ten
+      // of the 72 segments, 50 degrees, each side); the cheeks and back are
+      // solid plate up to the brow, and each end of the slit is closed by a
+      // wall of plate. (A dark ring all round split the back of the helm.)
+      const sight = (10 * 2 * Math.PI) / 72;
       shell(
         [
           [0.881, 0.116, 0.112],
           [0.902, 0.124, 0.116],
           [0.954, 0.121, 0.116],
           [0.996, 0.113, 0.111],
+          [1.013, 0.115, 0.113],
         ],
         iron,
+        sight,
       );
       shell(
         [
@@ -485,13 +662,51 @@ export function templar(
         ],
         edge,
       );
-      shell(
-        [
-          [0.988, 0.112, 0.109],
-          [1.021, 0.111, 0.108],
-        ],
-        voidColor,
-      );
+      {
+        const A = sight, h0 = 0.996, h1 = 1.013;
+        // The shell's surface (as `shell` builds it) at angle a, height h.
+        const at = (a: number, h: number, w: number, d: number) => {
+          const front = Math.max(Math.cos(a), 0);
+          return [
+            w * Math.sin(a),
+            h - 0.026 * front ** 5 * Math.max(0, 1 - (h - 0.9) * 5),
+            0.017 + d * Math.cos(a) + 0.024 * front ** 8,
+          ];
+        };
+        const band = (from: number, to: number, rows: [number, number, number][], color: number, segs: number) => {
+          const pos: number[] = [], tri: number[] = [];
+          rows.forEach(([h, w, d], j) => {
+            for (let i = 0; i <= segs; i++) {
+              pos.push(...at(from + ((to - from) * i) / segs, h, w, d));
+              if (j && i) {
+                const k = (j - 1) * (segs + 1) + i - 1;
+                tri.push(k, k + 1, k + segs + 1, k + 1, k + segs + 2, k + segs + 1);
+              }
+            }
+          });
+          const g = new T.BufferGeometry();
+          g.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+          g.setIndex(tri);
+          g.computeVertexNormals();
+          add(g, color, 0, 0, 0);
+        };
+        // The dark of the helm's inside, set back behind the opening.
+        band(-A - 0.04, A + 0.04, [[h0 - 0.003, 0.104, 0.102], [h1 + 0.003, 0.104, 0.102]], voidColor, 24);
+        // The slit's two closed ends: plate from the opening back to the dark.
+        for (const a of [-A, A]) {
+          const g = new T.BufferGeometry();
+          const quad = [
+            ...at(a, h0, 0.113, 0.111), ...at(a, h1, 0.115, 0.113),
+            ...at(a, h0, 0.104, 0.102), ...at(a, h1, 0.104, 0.102),
+          ];
+          // Both faces, each with its own vertices (shared ones would sum
+          // opposite normals to nothing): seen from the opening either way.
+          g.setAttribute("position", new T.Float32BufferAttribute([...quad, ...quad], 3));
+          g.setIndex([0, 1, 2, 1, 3, 2, 4, 6, 5, 5, 6, 7]);
+          g.computeVertexNormals();
+          add(g, iron, 0, 0, 0);
+        }
+      }
       shell(
         [
           [1.013, 0.115, 0.113],
@@ -501,7 +716,10 @@ export function templar(
           [1.112, 0.104, 0.104],
           [1.119, 0.096, 0.096],
           [1.127, 0.066, 0.065],
-          [1.13, 0.001, 0.001],
+          // A shallow domed crown plate, in rings rather than one fan of slivers.
+          [1.135, 0.046, 0.045],
+          [1.1395, 0.024, 0.024],
+          [1.141, 0.001, 0.001],
         ],
         iron,
       );
@@ -525,18 +743,17 @@ export function templar(
             0.017 + 0.113 * Math.cos(angle),
           );
         }
-        add(
-          new RoundedBoxGeometry(0.014, 0.053, 0.014, 2, 0.003),
-          edge,
-          d * 0.092,
-          1.006,
-          0.087,
-        );
+        // (The two bars that stood at the slit's ends are gone: off the
+        // shell's curve they read as ears from the front.)
       }
+      // The centre strip follows the face over the brow and stops under
+      // the crown's rim: run straight to 1.128 it stood up above the crown.
       sculpt(edge, [
-        [0.868, 0.005, 0.005, 0, 0.155],
+        [0.872, 0.005, 0.005, 0, 0.155],
         [1.019, 0.008, 0.006, 0, 0.154],
-        [1.128, 0.006, 0.004, 0, 0.144],
+        [1.08, 0.007, 0.005, 0, 0.152],
+        [1.1, 0.006, 0.004, 0, 0.145],
+        [1.111, 0.005, 0.003, 0, 0.136],
       ]);
       for (const d of [-1, 1])
         for (let i = 0; i < 4; i++)
@@ -666,31 +883,8 @@ export function templar(
         }
       }
     } else {
-      if (rank === "q") {
-        // Veil is anchored behind the hair.
-
-        // Long veil and a winged diadem frame the queen's hair.
-        sculpt(
-          fabric,
-          [
-            // Down to the waist and close against her back, not standing off it.
-            [0.5, 0.02, 0.012, 0, -0.118],
-            [0.535, 0.08, 0.026, 0, -0.118],
-            [0.62, 0.1, 0.032, 0, -0.115],
-            [0.75, 0.114, 0.037, 0, -0.112],
-            [0.874, 0.128, 0.05, 0, -0.104],
-            // Above the neck the veil grows with the queen's larger head (portraits addPortrait).
-            [1.083, 0.112, 0.084, 0, -0.078],
-            [1.127, 0.088, 0.064, 0, -0.071],
-            [1.163, 0.064, 0.051, 0, -0.057],
-            [1.18, 0.013, 0.016, 0, -0.037],
-          ],
-          0,
-          0,
-          0.083,
-          32,
-        );
-      }
+      // The queen's veil is draped over her finished head and shoulders
+      // (anatomy/queenVeil), not sculpted here.
     }
   }
   joint("Torso", 0, 0.45, 0);
@@ -701,8 +895,15 @@ export function templar(
         mail,
         [
           [0.193, 0.057, 0.066],
-          [0.38, 0.082, 0.093],
-          [0.454, 0.077, 0.086],
+          // Slimmer at the top, inside the tassets: turned out on the
+          // stance, its upper ring poked through the lames as black wedges.
+          [0.38, 0.074, 0.084],
+          [0.43, 0.066, 0.074],
+          // Rounded off at the hip: in death the flexed thigh swings its
+          // top out of the skirt, and a flat end read as an open black tube.
+          [0.452, 0.05, 0.056],
+          [0.466, 0.026, 0.029],
+          [0.471, 0.004, 0.004],
         ],
         foot,
       );
@@ -800,12 +1001,18 @@ export function templar(
       [
         [0.554, 0.049 * slim, 0.049 * slim, s * 0.027, 0.044],
         [0.665, 0.061 * slim, 0.058 * slim, s * 0.01, 0.022],
-        [0.746, 0.051 * slim, 0.051 * slim, 0, 0.014],
-        [0.77, 0.023, 0.025],
+        // The king's sleeve tops out lower and narrower: under the scan's
+        // pauldron (portraits dress) its dark crown stuck up through the
+        // plates as black shards.
+        ...(rank === "k"
+          ? ([[0.728, 0.047, 0.047, 0, 0.012], [0.744, 0.02, 0.022]] as Ring[])
+          : ([[0.746, 0.051 * slim, 0.051 * slim, 0, 0.014], [0.77, 0.023, 0.025]] as Ring[])),
       ],
       x,
     );
-    if (rank === "b" || rank === "n") {
+    // The pawn wears the knight's spaulder too, in place of the scan's
+    // crinkled leaf-scale pauldrons (dropped in portraits dress).
+    if (rank === "b" || rank === "n" || rank === "p") {
       // A single stepped profile keeps the three rolled edges concentric
       // with the shoulder as the arm lifts.
       const profile = [
@@ -815,48 +1022,24 @@ export function templar(
         [0.111, -0.01], [0.112, -0.005], [0.109, 0],
         [0.105, 0.023], [0.092, 0.047], [0.069, 0.066],
         [0.044, 0.077], [0, 0.083],
-      ];
+      ].map(([r, h]) => [r * 0.8, h > 0 ? h * 0.72 : h * 0.88]);
+      // Sized to the shoulder joint (about a head wide), the dome low and
+      // round, its crown below the base of the neck: they had stood as wide
+      // as the helm and up to the chin.
       const cap = new T.LatheGeometry(profile.map(([r, h]) => new T.Vector2(r, h)), 32);
-      const tilt = -s * 0.31, px = x - s * 0.014;
+      const tilt = -s * 0.36, px = x - s * 0.002;
       // Bring lower lames outward to follow the biceps under the tilted cap.
       const offset = (h: number) => s * 0.58 * Math.max(0, -h);
       const v = cap.getAttribute("position");
       for (let i = 0; i < v.count; i++) v.setX(i, v.getX(i) + offset(v.getY(i)));
-      add(cap.scale(1, 1, 1.09), armIron, px, 0.777, 0.014, tilt);
-      for (const [r, h] of [profile[2], profile[6], profile[10]]) {
-        const welt = new T.TorusGeometry(r, 0.003, 6, 32).rotateX(Math.PI / 2)
-          .scale(1, 1, 1.09).translate(offset(h), h, 0);
-        add(welt, light ? 0x99968a : 0x686766, px, 0.777, 0.014, tilt);
-      }
+      // The profile's own rolled lips are the edges: separate wire welts
+      // over them read as loose cream rings with dark gaps.
+      add(cap.scale(1, 1, 1.09), armIron, px, 0.755, 0.014, tilt);
     }
     if (rook) {
-      // Seated on the cuirass's shoulder rather than hovering beside it.
-      const px = x - s * 0.035,
-        py = 0.79;
-      pauldron(add, s, px, py, 0.124, armIron, brass);
-      // Spikes along the crown of the left pauldron (the hammer arm).
-      if (s === 1) {
-        const tilt = -s * 0.34,
-          cx = px + s * 0.018,
-          cy = py + 0.009;
-        for (const [lz, h] of [
-          [-0.07, 0.068],
-          [0, 0.095],
-          [0.07, 0.068],
-        ]) {
-          // A point on the top lame's crown, and its outward-leaning normal,
-          // turned with the lame.
-          const ly = 0.084 * Math.sqrt(1 - (lz / 0.159) ** 2) + 0.004,
-            lx = s * 0.02;
-          const base = new T.Vector3(lx, ly, lz).applyAxisAngle(new T.Vector3(0, 0, 1), tilt);
-          const dir = new T.Vector3(s * 0.25, 1, lz * 1.6).normalize().applyAxisAngle(new T.Vector3(0, 0, 1), tilt);
-          const spike = new T.ConeGeometry(0.019, h, 10)
-            .translate(0, h / 2, 0)
-            .applyQuaternion(new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 1, 0), dir));
-          add(spike, armEdge, cx + base.x, cy + base.y, base.z);
-          add(new T.CylinderGeometry(0.02, 0.022, 0.008, 12).applyQuaternion(new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 1, 0), dir)), brass, cx + base.x, cy + base.y, base.z);
-        }
-      }
+      // Rounded, banded spaulders sized to the shoulder (they had grown as
+      // wide as the helm), seated on the cuirass's shoulder.
+      pauldron(add, s, x - s * 0.028, 0.785, 0.09, armIron, brass);
     }
     if (!lady) {
     add(new T.SphereGeometry(0.062 * slim, 16, 10), shade, elbow.x, elbow.y, elbow.z);
@@ -882,14 +1065,28 @@ export function templar(
       const along = new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 1, 0), upper.clone().normalize());
       // Three lames, each overlapping the one below it, flaring at its lower
       // armEdge, with a turned rim; the lowest is the widest, over the biceps.
+      // Each lame's lip turns in to meet the next lame (no open gap to see
+      // into when the arm lifts), and its rolled bead lies on the lip itself:
+      // a free torus there read as a loose ring.
       for (let j = 0; j < 3; j++) {
         const t0 = 0.08 + j * 0.2, t1 = t0 + 0.26;
         const r0 = (0.06 + j * 0.002) * slim, r1 = (0.066 + j * 0.002) * slim;
         const mid = top.clone().addScaledVector(upper, (t0 + t1) / 2);
-        const len = upper.length() * (t1 - t0);
-        add(new T.CylinderGeometry(r0, r1, len, 18, 1, true).rotateX(Math.PI).applyQuaternion(along), armIron, mid.x, mid.y, mid.z);
-        const lip = top.clone().addScaledVector(upper, t1);
-        add(new T.TorusGeometry(r1, 0.0032, 5, 20).rotateX(Math.PI / 2).applyQuaternion(along), j === 2 ? brass : armEdge, lip.x, lip.y, lip.z);
+        const len = upper.length() * (t1 - t0), y1 = len / 2;
+        // The next lame's radius where this one ends (it starts 6/26 of a lame earlier).
+        const inner = j < 2 ? ((0.06 + (j + 1) * 0.002) + 0.006 * (0.06 / 0.26)) * slim - 0.0006 : r1 - 0.006;
+        const lame = new T.LatheGeometry(
+          [[r0, -y1], [r1, y1 - 0.006], [r1, y1], [inner, y1 + 0.0004]].map(([r, h]) => new T.Vector2(r, h)),
+          18,
+        ).applyQuaternion(along);
+        add(lame, armIron, mid.x, mid.y, mid.z);
+        const bead = new T.LatheGeometry(
+          [[r1 - 0.0006, y1 - 0.008], [r1 + 0.0024, y1 - 0.0055], [r1 + 0.0026, y1 - 0.0018], [r1 - 0.0006, y1]].map(
+            ([r, h]) => new T.Vector2(r, h),
+          ),
+          18,
+        ).applyQuaternion(along);
+        add(bead, j === 2 ? brass : armEdge, mid.x, mid.y, mid.z);
       }
       // The couter: a steel cup over the point of the elbow...
       const out = new T.Vector3(s, 0, -0.35).normalize();

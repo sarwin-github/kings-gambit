@@ -8,6 +8,7 @@ import { monsters } from "./monsters";
 import { robots } from "./robots";
 import { wizards } from "./wizards";
 import { armorSurfaces, finishPlate, fitPlate } from "./armorSurface";
+import { mantleMotion } from "./anatomy/knightCape";
 import { templar } from "./templar";
 import { KNIGHT_SPEAR } from "./templarArms";
 import { bakeOcclusion } from "./anatomy/occlusion";
@@ -19,10 +20,13 @@ import { floorLengthRobe } from "./anatomy/robeHem";
 import { wizardSleeves } from "./anatomy/sleeves";
 import { kingOrbs } from "./anatomy/orbs";
 import { addHandProp } from "./anatomy/handProps";
-import { addStaffHead, polishShaft } from "./anatomy/staffHeads";
+import { addStaffHead, polishShaft, chargeCrook, fitMonocle } from "./anatomy/staffHeads";
 import { slimFigure, thinLimbs } from "./anatomy/slim";
 import { feminineFrame, strongBack } from "./anatomy/torsoShape";
 import { templarQueenShape } from "./anatomy/templarQueenShape";
+import { queenVeil } from "./anatomy/queenVeil";
+import { FALLEN, skirtFall } from "./anatomy/skirtFall";
+import { queenFinish } from "./anatomy/queenFinish";
 import { queenGown } from "./anatomy/queenGown";
 import { queenFlowers } from "./anatomy/queenFlowers";
 import { loinclothFollowsThighs } from "./anatomy/loinStride";
@@ -30,15 +34,19 @@ import { gradeWizards } from "./anatomy/gradeWizards";
 import { finishWizard } from "./anatomy/wizardFinish";
 import { gradeTemplars } from "./anatomy/gradeTemplars";
 import { gradeMonsters } from "./anatomy/gradeMonsters";
+import { wingDeathTracks } from "./anatomy/monsterWings";
 import { LADY_SKIN } from "./anatomy/ladyBodice";
 import { lightCandle } from "./anatomy/candle";
 import { stretchFigure } from "./anatomy/stretch";
 import { groundStride, lengthenBody, scaleFeet, scaleHead, templarProportions } from "./anatomy/proportions";
 import { addRegalia } from "./regalia";
 import * as T from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { armies, type Army } from "../core/armies";
 import type { PieceKind, Faction } from "../core/types";
+// Result-identical, much faster skinned bounds for every figure (see the module).
+import "./skinnedBounds";
+import { cachedStep } from "./figureCache";
 
 export function figure(
   army: Army,
@@ -214,6 +222,8 @@ export function figure(
         1,
       ),
     );
+    if (knight && (rank === "p" || rank === "r" || rank === "n"))
+      g.setAttribute("mantle", new T.Uint8BufferAttribute(new Uint8Array(normals.count).fill(g.userData.mantle ? 1 : 0), 1));
     parts.push(g);
   }
   function joint(name: string, x = 0, y = 0, z = 0) {
@@ -228,7 +238,9 @@ export function figure(
     }
 
     if (name === "Torso" && (mage || (knight && rank !== "r" && rank !== "b" && rank !== "n"))) {
-      cowl(add, mage, royal, side === "w", rank === "q", rank === "k" || rank === "r");
+      // The Templar pawn's neck is his draped mail collar (templar.ts): a
+      // cloth cowl under it poked out at the shoulders.
+      if (!(knight && rank === "p")) cowl(add, mage, royal, side === "w", rank === "q", rank === "k" || rank === "r");
       geo = mergeGeometries(geo ? [geo, ...parts.splice(0)] : parts.splice(0));
     }
     if (!geo && knight && name.startsWith("Boot")) {
@@ -255,9 +267,14 @@ export function figure(
       const arm = name.startsWith("Arm"),
         leg = name.startsWith("Boot");
       const sign = name.endsWith("L") ? 1 : -1;
+      const limb = geo.getAttribute("shoulderBlend");
       const stretch = rank === "r" ? 0.19 : bot ? 0.51 : 0.39;
       const width = rank === "q" ? 0.845 : rank === "r" ? 0.97 : 0.91;
+      const bite = geo.getAttribute("bite");
+      if (bite) for (let i = 0; i < bite.count; i++) bite.setX(i, bite.getX(i) * 1.09 * width);
       for (let i = 0; i < v.count; i++) {
+        const armWeight = arm ? 1 : limb?.getX(i) ?? 0;
+        const direction = beast && armWeight ? Math.sign(v.getX(i)) : sign;
         if (beast) {
           const y = v.getY(i),
             px = v.getX(i);
@@ -265,8 +282,7 @@ export function figure(
             stag = rank === "b",
             brute = rank === "r";
           const lean = T.MathUtils.smoothstep(y, 0.494, 1.07);
-          const reach = arm ? 1 - T.MathUtils.smoothstep(y, 0.256, 0.758) : 0;
-          const knee = leg ? Math.max(0, 1 - Math.abs(y - 0.252) * 5) : 0;
+          const reach = armWeight * (1 - T.MathUtils.smoothstep(y, 0.256, 0.758));
           const size = stag ? 0.78 : brute ? 1.09 : 1;
           const hunch = (crouch ? 0.24 : brute ? 0.09 : 0) * Math.min(y, 0.52);
           // The brute stands like a gorilla: chest pitched forward, the head
@@ -281,13 +297,12 @@ export function figure(
                 T.MathUtils.smoothstep(v.getZ(i), -0.17, -0.11) *
                 ape
               : 0;
-          const bow = arm ? Math.sin(Math.PI * T.MathUtils.clamp((0.8 - y) / 0.55, 0, 1)) * ape : 0;
-          const bowLeg = leg ? Math.sin(Math.PI * T.MathUtils.clamp(y / 0.45, 0, 1)) * ape : 0;
+          const bow = armWeight * Math.sin(Math.PI * T.MathUtils.clamp((0.8 - y) / 0.55, 0, 1)) * ape;
           v.setXYZ(
             i,
             px * size +
-              sign * reach * (stag ? 0.117 : crouch ? 0.094 : brute ? 0.07 : 0.02) +
-              sign * (0.034 * bow + 0.03 * bowLeg),
+              direction * reach * (stag ? 0.117 : crouch ? 0.094 : brute ? 0.07 : 0.02) +
+              direction * 0.034 * bow,
             y -
               hunch +
               Math.min(0.48, y) * (stag ? 0.27 : 0) -
@@ -295,7 +310,6 @@ export function figure(
               0.055 * skull,
             v.getZ(i) +
               lean * (crouch ? 0.186 : stag ? 0.117 : brute ? 0.085 : 0) +
-              knee * (crouch ? 0.131 : brute ? 0.07 : 0.026) +
               reach * (crouch ? 0.168 : brute ? 0.12 : 0.015) -
               0.02 * bow +
               0.09 * skull,
@@ -304,12 +318,12 @@ export function figure(
         const h = v.getY(i);
         const head =
           name === "Torso" ? T.MathUtils.smoothstep(h, 0.845, 1.045) : 0;
-        const stride = leg ? 1 - T.MathUtils.smoothstep(h, 0.02, 0.425) : 0;
-        const reach = arm ? 1 - T.MathUtils.smoothstep(h, 0.35, 0.695) : 0;
+        const stride = leg && !beast ? 1 - T.MathUtils.smoothstep(h, 0.02, 0.425) : 0;
+        const reach = armWeight * (1 - T.MathUtils.smoothstep(h, 0.35, 0.695));
         const shrink = 1 - head * (bot ? 0.17 : 0.118);
         v.setXYZ(
           i,
-          (v.getX(i) * shrink + sign * (stride * 0.042 + reach * 0.026)) *
+          (v.getX(i) * shrink + direction * (stride * 0.042 + reach * 0.026)) *
             width,
           h +
             Math.min(0.45, h) * stretch -
@@ -320,6 +334,9 @@ export function figure(
       }
 
       if (beast) {
+        // Rotate around the actual shoulder after pitching the chest.
+        if (arm) z += T.MathUtils.smoothstep(y, 0.494, 1.07) *
+          (rank === "p" ? 0.186 : rank === "b" ? 0.117 : rank === "r" ? 0.085 : 0);
         x *= rank === "b" ? 0.78 : rank === "r" ? 1.09 : 1;
         y +=
           Math.min(0.48, y) * (rank === "b" ? 0.27 : 0) -
@@ -421,7 +438,12 @@ export function figure(
   }
   const cycles = bindArmy(scene, army, rank);
   // The loincloth swings with the thighs instead of letting them through.
-  if (army === "monsters") loinclothFollowsThighs(scene, 0.44, 0.25, 0.9);
+  if (army === "monsters") {
+    groundStride(scene, [cycles.walk, cycles.run]);
+    // The rook's belt sits higher after the leg stretch and torso tilt.
+    if (rank === "r") loinclothFollowsThighs(scene, 0.493, 0.31, 0.54);
+    else loinclothFollowsThighs(scene, 0.44, 0.25, 0.9);
+  }
   // The Templar queen's candle flame hangs from her right forearm.
   if (knight && rank === "q") lightCandle(scene);
   if (knight && (rank === "b" || rank === "n")) equipQuiver(scene, rank);
@@ -443,7 +465,7 @@ export function figure(
   if (mage && (rank === "k" || rank === "r")) tuckUnderCloak(scene);
   // A floor-length robe over leather shoes, corded at the natural waist
   // (anatomy/robeHem): before the proportion passes, so it stretches with the legs.
-  if (mage) floorLengthRobe(scene, side === "w");
+  if (mage) floorLengthRobe(scene, side === "w", rank === "p" || rank === "n" || rank === "b");
   // Long, wide bell sleeves over the bare arms (anatomy/sleeves).
   if (mage) wizardSleeves(scene, rank, cycles.idle);
   if (rank === "k") addRegalia(scene, army, side === "w");
@@ -492,6 +514,8 @@ export function figure(
     templarProportions(scene, rank);
     // The queen: a slim hourglass, longer legs, a raised waist (anatomy/templarQueenShape).
     if (rank === "q") templarQueenShape(scene);
+    // Her veil, draped over the finished head, shoulders and back (anatomy/queenVeil).
+    if (rank === "q") queenVeil(scene, side === "w");
     // Longer legs at the same stride angles: re-plant the feet on the floor.
     // (The queen's legs are her own stretch's, and her gown hem trails low.)
     if (rank !== "q") groundStride(scene, [cycles.walk, cycles.run]);
@@ -521,8 +545,13 @@ export function figure(
   // stands taller rather than shrinking its head; knights and the Templar
   // rook are deliberately taller than the base height for their kind, and
   // the monster bishop (the stag-horned shaman) towers 30% over its kind.
+  // Whole armies on the board: the monsters 10% smaller, the robots 15% larger.
+  const armySize = beast ? 0.9 : bot ? 1.15 : 1;
   scene.userData.heightScale =
-    (shaped / unstretched) * (rank === "n" ? 1.2 : 1) * (knight && rank === "r" ? 1.15 : 1) * (beast && rank === "b" ? 1.3 : 1);
+    (shaped / unstretched) * (rank === "n" ? 1.2 : 1) * (knight && rank === "r" ? 1.15 : 1) * (beast && rank === "b" ? 1.3 : 1) * armySize;
+  // The three vertex-colour bakes below only write vertex colours: on the
+  // board they replay from the persistent figure cache (figureCache.ts).
+  cachedStep(scene, "bakes", () => {
   // Contact shading across separately modelled parts (anatomy/occlusion).
   // Casters' robes hang in deep folds: let their hollows go darker.
   bakeOcclusion(scene, fitted ? { cell: 0.007, reach: 0.14, strength: 1, floor: 0.24 } : mage ? { strength: 1, floor: 0.18 } : { strength: 0.95, floor: 0.32 });
@@ -532,6 +561,7 @@ export function figure(
   bakeEdges(scene, fitted ? { edge: 0.75, cavity: 0.98, base: 0.61 } : beast ? { edge: 0.55 } : knight && rank === "q" ? { skin: [LADY_SKIN] } : {});
   // Countershaded, mottled hides and grimy, panelled hulls (anatomy/hide).
   if (beast || bot) bakeHide(scene, beast ? "monsters" : "robots");
+  });
   // Each army's final colour grade (anatomy/grade*), after every bake.
   if (mage) gradeWizards(scene, rank, side === "w");
   // The bishop's fireball and the knight's tome in the free hand (anatomy/handProps).
@@ -539,10 +569,21 @@ export function figure(
   // Real surfaces for every wizard but the queen (anatomy/wizardFinish).
   if (mage) finishWizard(scene, rank, side === "w");
   if (mage && rank === "q") queenFlowers(scene, side === "w");
+  if (mage && rank === "k") fitMonocle(scene);
+  if (mage && rank === "n") chargeCrook(scene, side === "w");
   // The wizard king: a few glowing orbs hovering behind him (anatomy/orbs).
   if (mage && rank === "k") kingOrbs(scene, side === "w");
   else if (knight) gradeTemplars(scene, rank, side === "w");
-  else if (beast) gradeMonsters(scene, rank, side === "w");
+  else if (beast) gradeMonsters(scene, rank, side === "w", cycles.idle);
+  // The Templar queen's gown slumps over her legs as she falls (anatomy/skirtFall).
+  const gown = knight && rank === "q";
+  // Her folds, creases and dye baked into the vertex colours (anatomy/queenFinish).
+  if (gown) queenFinish(scene, side === "w");
+  if (gown) skirtFall(scene);
+  // How far the hips drop in death (and the waist rises back by, so the body
+  // still lands where it did). Without it a fallen Templar's legs stuck out
+  // level at hip height, 35 cm off the floor (the rook's thick legs 19 cm).
+  const fall = gown ? 0.35 : knight ? (rank === "r" ? 0.18 : 0.33) : 0;
   const track = (name: string, t: number[], v: number[]) =>
     new T.NumberKeyframeTrack(name + ".rotation[x]", t, v);
   const impact = royal ? 0.56 : 0.42;
@@ -560,7 +601,8 @@ export function figure(
               : mage
                 ? [0, -0.52, 0.74, 0.48, 0]
                 : beast
-                  ? [0, -2.65, -0.78, -0.45, 0]
+                  // Stop the windup before the upper arm twists the armpit inside out.
+                  ? [0, -1.86, -0.78, -0.45, 0]
                   : [0, -0.84, 1.38, 0.99, 0];
   const t = [0, impact - 0.17, impact, 0.73, 1];
   const clips = {
@@ -591,15 +633,45 @@ export function figure(
       new T.NumberKeyframeTrack(
         "Torso.position[y]",
         [0, 0.18, 0.72, 0.86],
-        [waistY, waistY - 0.05, 0.17, 0.22],
+        [waistY, waistY - 0.05, 0.17, 0.22].map((y, i) => y + fall * [0, 0.1, 1, 1][i]),
       ),
       ...["BootL", "BootR"].map((name) =>
         track(name, [0, 0.18, 0.72, 0.86], [0, 0, -1.15, -1.05]),
       ),
       track("ArmL", [0, 0.3, 0.86], [0, -1.6, -0.65]),
       track("ArmR", [0, 0.3, 0.86], [0, -1.3, -0.48]),
+      // Templars go down hips and all, so their legs lie on the floor (the
+      // body lands where it always did); the queen's gown slumps over hers.
+      ...(fall
+        ? [new T.NumberKeyframeTrack("Hips.position[y]", [0, 0.18, 0.72, 0.86], [0, -0.1, -1, -1].map((s) => s * fall))]
+        : []),
+      ...(gown
+        ? [new T.NumberKeyframeTrack(`Skirt.morphTargetInfluences[${FALLEN}]`, [0, 0.18, 0.72, 0.86], [0, 0, 0.85, 1])]
+        : []),
     ]),
   };
+  if (knight && (rank === "p" || rank === "r" || rank === "n"))
+    for (const mode of ["idle", "walk", "run", "attack"] as const)
+      mantleMotion(clips[mode], rank === "r", mode);
+  // The monster queen's wings splay flat as she falls (anatomy/monsterWings).
+  if (beast && rank === "q") clips.death.tracks.push(...wingDeathTracks());
+  if (mage && rank === "n") {
+    for (const clip of [clips.idle, clips.walk, clips.run, clips.attack]) {
+      const casting = clip === clips.attack;
+      const steps = Math.ceil(clip.duration * 26);
+      const times = Array.from({ length: steps + 1 }, (_, i) => clip.duration * i / steps);
+      for (let arc = 0; arc < 2; arc++) {
+        const power = times.map((time, i) => {
+          const phase = i === steps ? 0 : i;
+          const surge = casting && time > 0.23 && time < 0.55;
+          const crackle = Math.sin(phase * 1.82 + 1.7 * arc) + 0.5 * Math.cos(phase * 0.47);
+          return crackle > (surge ? -0.75 : 0.46) ? 1 : 0.001;
+        });
+        clip.tracks.push(new T.VectorKeyframeTrack("StaticArc" + arc + ".scale", times,
+          power.flatMap((s) => [s, s, s]), T.InterpolateDiscrete));
+      }
+    }
+  }
   return { scene, clips };
 }
 
@@ -616,24 +688,46 @@ function makeSpear() {
     g.setAttribute("color", rgb);
     parts.push(g.translate(0, y, 0));
   }
-  section(new T.CylinderGeometry(0.014, 0.017, 1.02, 10), 0.08, 0x754429);
-  section(new T.CylinderGeometry(0.021, 0.021, 0.19, 10), 0, 0x322119);
-  for (const y of [-0.42, -0.097, 0.097, 0.49, 0.55])
-    section(new T.CylinderGeometry(0.024, 0.024, 0.033, 12), y, 0xe0b25a);
-  section(new T.CylinderGeometry(0.025, 0.018, 0.082, 10), 0.58, 0x7d858e);
-  // Forged leaf blade: thin edges, a raised central spine and a socket.
+  // A war spear, not a brush: a thick ash shaft (wood grain from the graded
+  // atlas: keep its hue in the atlas's wood band), a leather grip, an iron
+  // butt cap, and a long, narrow, diamond-section leaf head on a tapering
+  // riveted socket with langets. Plain iron fittings: no bright brass rings.
+  // The tip stays at y 0.81 (royalSpells throwSpear lands it by that).
+  const iron = 0x5d6268, steel = 0xb4bcc3;
+  // Its end sits inside the socket's mouth (y 0.5 to 0.52), never through it.
+  // Below the grip it runs a hand's span shorter than it did: the butt
+  // swung through the mantle by the heel in the walk and grazed the quiver.
+  section(new T.CylinderGeometry(0.0168, 0.0185, 0.8, 14), 0.12, 0x7a4a2b);
+  section(new T.CylinderGeometry(0.021, 0.021, 0.19, 14), 0, 0x322119);
+  section(new T.CylinderGeometry(0.0185, 0.009, 0.05, 12), -0.305, iron);
+  // The socket: tapering up the shaft's end, a rivet through it each side,
+  // and two langets nailed down the shaft.
+  section(new T.CylinderGeometry(0.0115, 0.0185, 0.09, 12), 0.545, iron);
+  for (const d of [-1, 1]) {
+    section(new T.SphereGeometry(0.0042, 8, 5).translate(d * 0.0165, 0, 0), 0.528, iron);
+    section(new T.BoxGeometry(0.006, 0.085, 0.003).translate(0, 0, d * 0.0182), 0.468, iron);
+  }
+  // Leaf blade: widest a third of the way up, diamond in section (four
+  // flat faces meeting at the midrib and the edges), tapering to a point.
   const blade = new T.LatheGeometry(
     [
-      [0.012, 0.59],
-      [0.044, 0.633],
-      [0.049, 0.66],
-      [0.036, 0.705],
-      [0.001, 0.812],
+      [0.0105, 0.588],
+      [0.017, 0.61],
+      [0.0235, 0.645],
+      [0.024, 0.672],
+      [0.02, 0.71],
+      [0.0125, 0.76],
+      [0.005, 0.795],
+      [0.0004, 0.812],
     ].map(([x, y]) => new T.Vector2(x, y)),
     4,
-  );
-  section(blade.scale(1, 1, 0.31), 0, 0xd2dbe2);
-  section(new T.CylinderGeometry(0.004, 0.014, 0.15, 6), 0.672, 0xe2ebef);
+  )
+    .scale(1, 1, 0.3)
+    .toNonIndexed();
+  // Flat faces for crisp edges, then indexed again (mergeVertices keeps the
+  // corners apart, their normals differ) so it merges with the other parts.
+  blade.computeVertexNormals();
+  section(mergeVertices(blade), 0, steel);
   const mesh = new T.Mesh(
     mergeGeometries(parts),
     new T.MeshStandardMaterial({

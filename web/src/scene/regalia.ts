@@ -35,7 +35,7 @@ export function addRegalia(scene: T.Group, army: Army, white: boolean) {
   const front = (x: number, y: number, limit = 0.2, lift = 0.006) =>
     snap(new T.Vector3(x, y, 0.6), new T.Vector3(0, 0, -1), limit, lift) ?? new T.Vector3(x, y, 0.14);
 
-  const torso: T.BufferGeometry[] = [], hips: T.BufferGeometry[] = [], glow: T.BufferGeometry[] = [];
+  const torso: T.BufferGeometry[] = [], hips: T.BufferGeometry[] = [];
   const paint = (g: T.BufferGeometry, color: number) => {
     const geo = g.index ? g.toNonIndexed() : g;
     geo.deleteAttribute("uv");
@@ -101,18 +101,7 @@ export function addRegalia(scene: T.Group, army: Army, white: boolean) {
     belt(new T.Vector3(-0.17, 0.535, 0.03), 0.004);
     belt(new T.Vector3(-0.165, 0.535, -0.06), 0.125);
   } else {
-    // Amulet on a fine chain, a gem that holds its own light.
-    chain([[-0.062, 0.99], [-0.05, 0.91], [-0.026, 0.86], [0, 0.845], [0.026, 0.86], [0.05, 0.91], [0.062, 0.99]], 0.0034, 0.0075, 0.3);
-    const m = front(0, 0.81, 0.3, 0.002);
-    at(new T.CylinderGeometry(0.024, 0.024, 0.006, 6).rotateX(Math.PI / 2).rotateZ(Math.PI / 6), m.clone().setZ(m.z + 0.003), GOLD);
-    at(new T.TorusGeometry(0.024, 0.0025, 6, 6).rotateZ(Math.PI / 6), m.clone().setZ(m.z + 0.006), GOLD);
-    glow.push(paint(new T.OctahedronGeometry(0.013, 0).scale(1, 1.25, 0.6).translate(m.x, m.y, m.z + 0.011), 0xffffff));
-    // Gold clasps pinning the mantle at the collarbones.
-    for (const s of [-1, 1]) {
-      const c = front(s * 0.085, 0.95, 0.3, 0.002);
-      disc(c, 0.014, 0.007, GOLD);
-      at(new T.SphereGeometry(0.0065, 10, 8).scale(1, 1, 0.6), c.clone().setZ(c.z + 0.008), white ? 0x2a5bd7 : 0x8f1d22);
-    }
+    // The wizard's chain and pins are cast on the mantle in cowl().
     // A grimoire hung from the girdle on the right hip, on a short strap.
     const b = front(0.115, 0.5, 0.3, 0.015);
     const rot = new T.Quaternion().setFromEuler(new T.Euler(0.08, 0.5, -0.1));
@@ -140,11 +129,6 @@ export function addRegalia(scene: T.Group, army: Army, white: boolean) {
   };
   attach(torso, "Torso", material, "Regalia");
   attach(hips, "Hips", material, "RegaliaHip");
-  attach(
-    glow,
-    "Torso",
-    new T.MeshStandardMaterial({ color: white ? 0x7fd0ff : 0xff6a5a, emissive: white ? 0x2f8cff : 0xff2a1a, emissiveIntensity: 1.6, roughness: 0.2 }),
-    "RegaliaGem",
-  );
+
   scene.updateMatrixWorld(true);
 }

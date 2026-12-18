@@ -58,8 +58,18 @@ export function GameShell() {
     captureCinematics: true,
     rotateBoard: true,
     rankBadges: true,
+    brightness: (() => {
+      try {
+        const saved = Number(localStorage.getItem("kings-gambit.brightness"));
+        if (Number.isFinite(saved) && saved >= 60 && saved <= 160) return saved;
+      } catch { /* Storage may be disabled. */ }
+      return 100;
+    })(),
     muted: true,
   }));
+  useEffect(() => {
+    try { localStorage.setItem("kings-gambit.brightness", String(settings.brightness)); } catch { /* Session only. */ }
+  }, [settings.brightness]);
 
   /**
    * The era the mounted engine was built with. Era changes the piece roster,
@@ -226,6 +236,7 @@ export function GameShell() {
     engine.setCaptureCinematics(settings.captureCinematics);
     engine.setRotateBoard(settings.rotateBoard);
     engine.setRankBadges(settings.rankBadges);
+    engine.setBrightness(settings.brightness / 100);
 
   }, [settings, qualityPinned]);
 
@@ -294,12 +305,27 @@ export function GameShell() {
   }, [phase, attract, introPlaying, scheduleAttract, review.review]);
 
   // ------------------------------------------------------------------ actions
+  /** A match whose new armies are still being sculpted (prepareArmies). */
+  const mustering = useRef(false);
   const startMatch = useCallback(
-    (config: MatchConfig) => {
+    async (config: MatchConfig) => {
+      if (mustering.current) return;
       stopAttract();
       void audio.unlock();
       audio.blip("press");
       const engine = engineRef.current;
+      // New armies are built before the board swaps to them, a figure per
+      // task, so the page keeps answering instead of freezing on the click.
+      if (config.armies && engine) {
+        mustering.current = true;
+        setNotice("Mustering the armies...");
+        try {
+          await engine.prepareArmies(config.armies);
+        } finally {
+          mustering.current = false;
+          setNotice(null);
+        }
+      }
       // A rematch omits armies. An explicit null restores the period roster.
       if (config.armies !== undefined) {
         engine?.setArmies(config.armies ?? undefined);
@@ -526,7 +552,8 @@ export function GameShell() {
     <div
       className="mc-root fixed inset-0 select-none overflow-hidden bg-[#05060a]"
       data-arena={settings.arena}
-      style={{ "--mc-vignette": ARENA_LOOKS[settings.arena].screenVignette } as CSSProperties}
+      // Lighter than staged, and lighter still as the player turns Brightness up.
+      style={{ "--mc-vignette": ARENA_LOOKS[settings.arena].screenVignette * 0.6 * Math.min(1, 100 / settings.brightness) } as CSSProperties}
     >
       <div className="mc-canvas-wrap">
         {/* Keyed on the era: dispose() force-loses the old canvas's GL context,
@@ -677,6 +704,7 @@ export function GameShell() {
             pgn={snapshot.pgn}
             playerColor={snapshot.playerColor}
             versusComputer={snapshot.mode === "ai"}
+            online={online !== null}
             onRematch={handleRematch}
             onMenu={returnToMenu}
           />

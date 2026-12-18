@@ -1,6 +1,8 @@
 import * as T from "three";
 import type { PieceKind } from "../../core/types";
 import { fbm } from "./hide";
+import { cachedStep } from "../figureCache";
+import { GLOSS_UV, TILE, monsterAtlas, monsterUV, type MonsterAtlas, type MonsterSurface } from "./monsterSurfaces";
 
 /**
  * What each part of a monster is made of. monsters.ts tags every vertex with
@@ -24,8 +26,10 @@ export const TONE = {
   tendril: 12,
   spine: 13,
   fin: 14,
+  /** Wing membrane: lane = (wrist 0 to edge 1, across its panel 0..1). */
+  wing: 15,
 } as const;
-const ROLES = 15;
+const ROLES = 16;
 const DEPTH = 0.66;
 
 // Colours are authored as sRGB hex; T.Color stores them linear, like the
@@ -37,13 +41,12 @@ const ramp = (a: number, b: number, d: number): Ramp => [c(a), c(b), c(d)];
 function palette(white: boolean) {
   return white
     ? {
-        // Sallow, ash-ochre hide: pale for the light side, but living skin
-        // rather than grey clay.
-        skin: c(0x8b745d),
-        patch: c(0x7a785a),
-        dorsal: c(0x5e554b),
-        belly: c(0xa88f74),
-        flush: c(0xa8665a),
+        // Cold, translucent hide over bruised capillaries.
+        skin: c(0x787c79),
+        patch: c(0x586765),
+        dorsal: c(0x393d46),
+        belly: c(0xb1a392),
+        flush: c(0x86424a),
         grime: c(0x3c2e22),
         mud: c(0x4a3a2a),
         scar: c(0xc6a596),
@@ -55,7 +58,7 @@ function palette(white: boolean) {
         rope: c(0x8a7652),
         horn: ramp(0x2a2019, 0x6a5438, 0xcbb68c),
         bone: ramp(0x5a4630, 0xa8946e, 0xd5c6a0),
-        skull: c(0xc0ab84),
+        skull: c(0xada699),
         tooth: ramp(0x5e4630, 0xb4a07a, 0xd8caa6),
         talon: ramp(0x1c1611, 0x3e3226, 0x9a8866),
         gum: c(0x4a1214),
@@ -63,11 +66,11 @@ function palette(white: boolean) {
       }
     : {
         // Soot-dark, bruised umber hide for the dark side.
-        skin: c(0x483d37),
-        patch: c(0x3f393b),
-        dorsal: c(0x2c2627),
-        belly: c(0x5e4a3c),
-        flush: c(0x5e2e2a),
+        skin: c(0x423b43),
+        patch: c(0x303a3c),
+        dorsal: c(0x201e29),
+        belly: c(0x66545a),
+        flush: c(0x672f37),
         grime: c(0x1a1310),
         mud: c(0x2a2018),
         scar: c(0x7a5a50),
@@ -92,61 +95,7 @@ function palette(white: boolean) {
 // How much of the baked shading (occlusion, edges, mottling) each material
 // keeps, as an exponent on its brightness relative to the material's mean.
 // Parts built from mixed source colours (tentacles, spines) keep less.
-const KEEP = [1.1, 1.1, 0.6, 0.6, 0.3, 0.2, 0.7, 0.6, 0.6, 0.85, 0.8, 0.7, 0.5, 0.6, 0.6];
-
-/**
- * Two spots on the shared skin texture for parts that should not take its
- * scales: its glossiest texel, for wet mouths and eyes, a smooth,
- * moderately rough one for teeth, and its roughest, for cloth. Their colour is divided out of the vertex
- * colour, so the texel's tint does not shift the part.
- */
-type Spot = { uv: [number, number]; tint: T.Color };
-let spots: { wet: Spot; enamel: Spot; matte: Spot } | null | undefined;
-function findSpots(mat: T.MeshStandardMaterial) {
-  if (spots !== undefined) return spots;
-  const rough = mat.roughnessMap as T.DataTexture | null,
-    map = mat.map as T.DataTexture | null;
-  const r = rough?.image?.data as Uint8Array | undefined,
-    m = map?.image?.data as Uint8Array | undefined;
-  if (!r || !m || !rough || !map || rough.image.width !== map.image.width) return (spots = null);
-  const N = rough.image.width as number;
-  let mean = [0, 0, 0];
-  for (let i = 0; i < N * N; i++) for (let k = 0; k < 3; k++) mean[k] += m[4 * i + k];
-  mean = mean.map((v) => v / (N * N));
-  // A 2x2 block, sampled at its shared corner, is what bilinear filtering
-  // returns for a collapsed UV.
-  const block = (x: number, y: number, ch: number, d: Uint8Array) =>
-    (d[4 * (y * N + x) + ch] + d[4 * (y * N + x + 1) + ch] + d[4 * ((y + 1) * N + x) + ch] + d[4 * ((y + 1) * N + x + 1) + ch]) / 4;
-  let wet = [0, 0],
-    wetG = 1e9,
-    enamel = [0, 0],
-    enamelScore = 1e9,
-    matte = [0, 0],
-    matteG = -1;
-  for (let y = 0; y < N - 1; y++)
-    for (let x = 0; x < N - 1; x++) {
-      const g = block(x, y, 1, r);
-      if (g > matteG) {
-        matteG = g;
-        matte = [x, y];
-      }
-      if (g < wetG) {
-        wetG = g;
-        wet = [x, y];
-      }
-      const spread = Math.abs(r[4 * (y * N + x) + 1] - r[4 * (y * N + x + 1) + 1]) + Math.abs(r[4 * (y * N + x) + 1] - r[4 * ((y + 1) * N + x) + 1]);
-      const score = Math.abs(g - 160) + 2 * spread;
-      if (score < enamelScore) {
-        enamelScore = score;
-        enamel = [x, y];
-      }
-    }
-  const spot = ([x, y]: number[]): Spot => ({
-    uv: [(x + 1) / N, (y + 1) / N],
-    tint: new T.Color(block(x, y, 0, m) / mean[0], block(x, y, 1, m) / mean[1], block(x, y, 2, m) / mean[2]),
-  });
-  return (spots = { wet: spot(wet), enamel: spot(enamel), matte: spot(matte) });
-}
+const KEEP = [1.1, 1.1, 0.6, 0.6, 0.3, 0.2, 0.7, 0.6, 0.6, 0.85, 0.8, 0.7, 0.5, 0.6, 0.6, 0.45];
 
 const smooth = T.MathUtils.smoothstep;
 const hash = (n: number) => {
@@ -169,33 +118,131 @@ function along(r: Ramp, t: number, out: T.Color) {
  * yellow with age and darken toward the root; mouths are wet; cloth, rawhide
  * and cord are matte, dirty and darkest at the hem.
  */
-export function gradeMonsters(scene: T.Object3D, rank: PieceKind, white: boolean) {
+export function gradeMonsters(scene: T.Object3D, rank: PieceKind, white: boolean, idle: T.AnimationClip) {
   scene.updateMatrixWorld(true);
   scene.traverse((o) => {
     const mesh = o as T.SkinnedMesh;
     if (!mesh.isMesh || !mesh.geometry.getAttribute("tone")) return;
     const mat = mesh.material as T.MeshStandardMaterial;
-    grade(mesh, rank, white, findSpots(mat));
+    const atlas = monsterAtlas();
+    // Both only write this mesh's vertex colours and UVs: on the board they
+    // replay from the persistent figure cache (figureCache.ts).
+    cachedStep(mesh, "grade", () => {
+      grade(mesh, rank, white);
+      // Real surfaces (anatomy/monsterSurfaces): hide, keratin, bone, flesh,
+      // enamel, cloth and leather, each laid onto its own part.
+      surfaceMonster(mesh.geometry, atlas);
+    });
+    animateBarbels(mesh, idle);
+    mesh.geometry.deleteAttribute("bite");
     mesh.geometry.deleteAttribute("tone");
     mesh.geometry.deleteAttribute("lane");
     // Hide is a matte, slightly oily dielectric (its near-zero metalness is
     // kept), with much less of the room reflected in it than polished plate:
-    // that sheen is what read as plastic. Wet mouths and eyes get their gloss
-    // from the texture spot.
-    mat.roughness = 0.97;
-    mat.envMapIntensity = 0.72;
+    // that sheen is what read as plastic. The atlas carries the roughness:
+    // oily crests, dull creases, polished horn, wet mouths and tentacles.
+    mat.map = atlas.map;
+    mat.roughnessMap = atlas.surface;
+    mat.normalMap = atlas.normal;
+    mat.normalScale.setScalar(0.72);
+    mat.bumpMap = null;
+    mat.roughness = 1;
+    mat.envMapIntensity = 0.75;
     mat.needsUpdate = true;
   });
 }
 
-function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: ReturnType<typeof findSpots>) {
+// Only the flexible tissue needs morph buffers. Separate its triangles
+// once, retaining the same material, bind pose and skeleton as the face.
+function animateBarbels(body: T.SkinnedMesh, idle: T.AnimationClip) {
+  const source = body.geometry, index = source.index;
+  const tone = source.getAttribute("tone"), lane = source.getAttribute("lane");
+  if (!index || !tone || !lane) return;
+  const remap = new Int32Array(tone.count).fill(-1);
+  const vertices: number[] = [], moving: number[] = [], fixed: number[] = [];
+  const bite = source.getAttribute("bite");
+  // Keep the original sweep order: a decreasing lane coordinate starts a new strand.
+  for (let i = 0; i < tone.count; i++)
+    if (tone.getX(i) === TONE.tendril) remap[i] = vertices.push(i) - 1;
+  // Include whole triangles at the moving lip boundary. The duplicated seam
+  // vertices have zero travel, so the surrounding skin remains continuous.
+  for (let i = 0; i < index.count; i += 3) {
+    const a = index.getX(i), b = index.getX(i + 1), c = index.getX(i + 2);
+    if (tone.getX(a) === TONE.tendril || (bite && (bite.getX(a) || bite.getX(b) || bite.getX(c)))) {
+      for (let j = i; j < i + 3; j++) {
+        const v = index.getX(j);
+        if (remap[v] < 0) remap[v] = vertices.push(v) - 1;
+        moving.push(remap[v]);
+      }
+    } else fixed.push(a, b, c);
+  }
+  if (!vertices.length) return;
+  const geo = new T.BufferGeometry();
+  for (const name of ["position", "normal", "uv", "color", "skinIndex", "skinWeight"]) {
+    const attr = source.getAttribute(name);
+    const size = attr.itemSize;
+    const dest = name === "skinIndex" ? new Uint16Array(vertices.length * size) : new Float32Array(vertices.length * size);
+    vertices.forEach((v, i) => {
+      for (let k = 0; k < size; k++) dest[i * size + k] = attr.getComponent(v, k);
+    });
+    geo.setAttribute(name, new T.BufferAttribute(dest, size));
+  }
+  source.setIndex(fixed);
+  geo.setIndex(moving);
+  geo.morphTargetsRelative = true;
+  // Two quadrature shapes generate a travelling curl. Every vertex in
+  // a ring receives the same offset so the cross section stays intact.
+  geo.morphAttributes.position = [0, Math.PI / 2].map((phase, channel) => {
+    const delta = new T.BufferAttribute(new Float32Array(vertices.length * 3), 3);
+    let previous = 0, strand = 0;
+    vertices.forEach((v, i) => {
+      if (tone.getX(v) !== TONE.tendril) return;
+      const t = lane.getX(v);
+      if (previous > t) strand++;
+      previous = t;
+      const angle = phase + strand * 2.4 - 5.4 * t;
+      const amp = 0.023 * T.MathUtils.smoothstep(t, 0.14, 1);
+      delta.setXYZ(i, amp * Math.cos(angle), 0.55 * amp * Math.sin(angle), 0.7 * amp * Math.sin(angle + 0.65));
+    });
+    delta.name = channel ? "curl" : "sway";
+    const times = Array.from({ length: 33 }, (_, i) => idle.duration * i / 32);
+    idle.tracks.push(new T.NumberKeyframeTrack(
+      "Barbels.morphTargetInfluences[" + delta.name + "]",
+      times, times.map((_, i) => Math.cos(i * Math.PI / 16 - phase)),
+    ));
+    return delta;
+  });
+  if (bite) {
+    const delta = new T.BufferAttribute(new Float32Array(vertices.length * 3), 3);
+    vertices.forEach((v, i) => {
+      // The fangs tuck behind the closing lips.
+      const dx = bite.getX(v);
+      delta.setXYZ(i, dx, 0, tone.getX(v) === TONE.tooth ? -0.22 * Math.abs(dx) : 0);
+    });
+    delta.name = "bite";
+    geo.morphAttributes.position.push(delta);
+    // Slow intake, a sudden bite, then a smaller reflex twitch.
+    idle.tracks.push(new T.NumberKeyframeTrack(
+      "Barbels.morphTargetInfluences[bite]",
+      [0, 0.11, 0.28, 0.49, 0.61, 0.67, 0.72, 0.8, 0.87, 1].map(t => t * idle.duration),
+      [1, 0.96, 0.51, 0.03, 0, 0.54, 1, 0.78, 0.91, 1],
+    ));
+  }
+  const tissue = new T.SkinnedMesh(geo, body.material);
+  tissue.name = "Barbels";
+  tissue.bind(body.skeleton, body.bindMatrix);
+  tissue.castShadow = body.castShadow;
+  tissue.receiveShadow = body.receiveShadow;
+  body.parent!.add(tissue);
+}
+
+function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean) {
   const g = mesh.geometry;
   const pos = g.getAttribute("position"),
     nor = g.getAttribute("normal"),
     col = g.getAttribute("color"),
     tone = g.getAttribute("tone"),
-    lane = g.getAttribute("lane"),
-    uv = g.getAttribute("uv");
+    lane = g.getAttribute("lane");
   if (!pos || !nor || !col || !tone || !lane) return;
   const n = pos.count;
   const P = palette(white);
@@ -217,6 +264,7 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
   const hand = weight("Wrist"),
     foot = weight("Foot"),
     head = weight("Head");
+  const thigh = weight("Boot"), shin = weight("Knee");
   const knees = bones.flatMap((b, i) =>
     b.name.startsWith("Knee") ? [new T.Vector3().setFromMatrixPosition(mesh.skeleton.boneInverses[i].clone().invert())] : [],
   );
@@ -228,9 +276,17 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
     maxY = -Infinity;
   const sum = new Float64Array(ROLES),
     count = new Float64Array(ROLES);
-  const mouth = new T.Vector3(),
-    eye = [new T.Vector3(), new T.Vector3()];
-  let mouthN = 0;
+  // A mouth in the face and, on the brute, a second one in the belly: each
+  // gets its own lips (split at the collarbones: the brute's slung head is
+  // only part head-weighted).
+  const mouths = [0, 1].map(() => ({ at: new T.Vector3(), n: 0, lip: 0, lipY: 0 }));
+  let lowY = Infinity, highY = -Infinity;
+  for (let i = 0; i < n; i++) {
+    lowY = Math.min(lowY, pos.getY(i));
+    highY = Math.max(highY, pos.getY(i));
+  }
+  const which = (i: number) => (head[i] > 0.5 || pos.getY(i) > lowY + 0.7 * (highY - lowY) ? 0 : 1);
+  const eye = [new T.Vector3(), new T.Vector3()];
   const eyeN = [0, 0];
   let clothLo = Infinity,
     clothHi = -Infinity;
@@ -243,8 +299,9 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
     sum[r] += lum(i);
     count[r]++;
     if (r === TONE.gum || r === TONE.tooth) {
-      mouth.add(v);
-      mouthN++;
+      const m = mouths[which(i)];
+      m.at.add(v);
+      m.n++;
     }
     if (r === TONE.eye) {
       eye[v.x > 0 ? 1 : 0].add(v);
@@ -256,18 +313,15 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
     }
   }
   const H = Math.max(1e-3, maxY - minY);
-  const hasMouth = mouthN > 0;
-  if (hasMouth) mouth.divideScalar(mouthN);
+  for (const m of mouths) if (m.n) m.at.divideScalar(m.n);
   const eyes = eye.flatMap((e, k) => (eyeN[k] ? [e.divideScalar(eyeN[k])] : []));
-  // The mouth's half-width and half-height, for the lips round it.
-  let lip = 0,
-    lipY = 0;
-  if (hasMouth)
-    for (let i = 0; i < n; i++)
-      if (role(i) === TONE.gum || role(i) === TONE.tooth) {
-        lip = Math.max(lip, Math.abs(pos.getX(i) - mouth.x));
-        lipY = Math.max(lipY, Math.abs(pos.getY(i) - mouth.y));
-      }
+  // Each mouth's half-width and half-height, for the lips round it.
+  for (let i = 0; i < n; i++)
+    if (role(i) === TONE.gum || role(i) === TONE.tooth) {
+      const m = mouths[which(i)];
+      m.lip = Math.max(m.lip, Math.abs(pos.getX(i) - m.at.x));
+      m.lipY = Math.max(m.lipY, Math.abs(pos.getY(i) - m.at.y));
+    }
   const mean = Array.from(sum, (s, k) => (count[k] ? s / count[k] : 1));
 
   // A few healed wounds on the torso and upper arms: pale, puckered welts
@@ -321,15 +375,32 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
       target.multiplyScalar(0.8 + 0.3 * smooth(noise(9, 17), -0.35, 0.35));
       const belly = smooth(nv.z, 0.2, 0.9) * smooth(up, 0.35, 0.5) * (1 - smooth(up, 0.72, 0.85));
       target.lerp(P.belly, 0.4 * belly);
+      // The legs: no pale stockings. Blotched and a shade darker than the
+      // trunk, like the dorsal hide.
+      const leg = Math.min(1, thigh[i] + shin[i]);
+      if (leg > 0) {
+        target.lerp(P.patch, leg * (0.12 + 0.3 * smooth(noise(7, 23), -0.25, 0.3)));
+        // Dark, stringy sinew showing through down the shins and thighs.
+        const cord = Math.abs(fbm(v.x * 34, v.y * 5, v.z * 34));
+        target.lerp(P.dorsal, 0.32 * leg * (1 - smooth(cord, 0.02, 0.12)));
+        target.multiplyScalar(1 - 0.08 * leg);
+      }
       // Thin skin shows the blood under it.
       let flush = 0.14 * hand[i] + 0.08 * foot[i];
-      if (hasMouth && lip && v.z > mouth.z - 0.04) {
-        // The rolled lip round the mouth's rim, not the whole muzzle.
-        const e = Math.hypot((v.x - mouth.x) / lip, (v.y - mouth.y) / Math.max(0.02, lipY));
-        flush += 0.6 * (1 - smooth(Math.abs(e - 1.05), 0.08, 0.4));
-      }
+      for (const m of mouths)
+        if (m.n && m.lip && v.z > m.at.z - 0.04) {
+          // The rolled lip round the mouth's rim, not the whole muzzle.
+          const e = Math.hypot((v.x - m.at.x) / m.lip, (v.y - m.at.y) / Math.max(0.02, m.lipY));
+          flush += 0.6 * (1 - smooth(Math.abs(e - 1.05), 0.08, 0.4));
+        }
       for (const e of eyes) flush += 0.55 * (1 - smooth(v.distanceTo(e), 0.018, 0.04));
       target.lerp(P.flush, Math.min(0.75, flush));
+      // Branching capillaries under the throat and over the temples.
+      const thin = Math.max(flush, head[i] * 0.68, hand[i] * 0.42);
+      if (thin > 0.05) {
+        const vein = Math.abs(noise(13, 43) + 0.28 * noise(34, 12));
+        target.lerp(P.flush, thin * 0.46 * (1 - smooth(vein, 0.01, 0.075)));
+      }
       if (!dirt) return target;
       // Ground-in dirt: feet and shins, knees, and the hands.
       let knee = 0;
@@ -357,6 +428,20 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
     switch (r) {
       case TONE.skin:
         hide(out, true);
+        if (t > 0) {
+          // Pigment runs with the muscle fibres. Keep the spine cooler,
+          // with a broken pale crest and darker hollows under the blades.
+          const x = Math.abs(v.x), y = a;
+          const grain = fbm(x * 42 - y * 14, y * 7, v.z * 19);
+          const stripe = 1 - smooth(x + 0.014 * grain, 0.014, 0.069);
+          const ridge = (1 - smooth(x, 0, 0.019)) * smooth(y, 0.51, 0.68);
+          const knot = 0.5 + 0.5 * Math.cos(105 * (y - 0.72));
+          const socket = smooth(-nv.y, 0.05, 0.7);
+          const mottling = smooth(noise(18, 47) + grain * 0.43, 0.06, 0.38);
+          out.lerp(P.dorsal, t * (0.23 * stripe + 0.23 * mottling));
+          out.lerp(P.belly, t * ridge * knot * 0.28);
+          out.multiplyScalar(1 + t * (0.14 * grain - 0.23 * socket - 0.11 * stripe + 0.09 * nv.y));
+        }
         break;
       case TONE.tendril:
         // Darker and wetter at the mouth, flushing toward the thin tips,
@@ -364,11 +449,33 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
         hide(out, false)
           .lerp(P.belly, 0.35 * smooth(-nv.y - 0.3 * nv.z, 0.0, 0.7))
           .lerp(P.flush, 0.55 * t ** 1.5)
-          .multiplyScalar(0.8 + 0.2 * smooth(t, 0, 0.3));
+          .multiplyScalar(0.59 + 0.38 * smooth(t, 0, 0.36));
+        // Transverse grooves and a mottled underside.
+        out.multiplyScalar(0.88 + 0.12 * Math.cos(94 * t + 8 * t * t));
+        out.lerp(P.scar, 0.32 * smooth(-nv.y, 0.35, 0.95) * smooth(noise(24, 5), -0.08, 0.25));
+        if (t > 0.11 && t < 0.87) {
+          const rim = Math.hypot(Math.min(a, 1 - a) * 16, Math.round(t * 48) % 6 - 3);
+          if (rim < 0.5) out.lerp(P.gum, 0.9).multiplyScalar(0.38);
+          else if (rim < 1.5) out.lerp(P.scar, 0.38);
+        }
         break;
       case TONE.fin:
         hide(out, false).lerp(P.flush, 0.4 * smooth(t, 0.2, 1));
         break;
+      case TONE.wing: {
+        // Thin, dark membrane: the blood shows through where it is
+        // stretched thinnest between the fingers, dark veins branch out from
+        // the wrist, and the ragged trailing edge is dried and blackened.
+        hide(out, false).lerp(P.dorsal, 0.62);
+        const thin = Math.sin(Math.PI * a) * smooth(t, 0.12, 0.6);
+        out.lerp(P.flush, 0.42 * thin * (0.7 + 0.3 * smooth(noise(9, 31), -0.3, 0.3)));
+        const wobble = a + 0.035 * Math.sin(13 * t + 5 * a) + 0.02 * noise(18, 7);
+        let vein = 0;
+        for (const at of [0.22, 0.5, 0.78]) vein = Math.max(vein, 1 - smooth(Math.abs(wobble - at), 0.006, 0.03 + 0.02 * (1 - t)));
+        out.multiplyScalar(1 - 0.5 * vein * (1 - 0.5 * t));
+        out.multiplyScalar(1 - 0.35 * smooth(t, 0.82, 1));
+        break;
+      }
       case TONE.spine:
         // Keratin breaking out of the hide: flesh at the root, dark horn,
         // then a worn, paler point.
@@ -388,12 +495,14 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
         // Old bone: yellowed, blotched with stains and dirt packed into
         // every hollow.
         out.copy(P.skull).lerp(P.bone[0], 0.4 * smooth(noise(7, 2), 0.0, 0.4));
-        out.lerp(P.grime, 0.55 * smooth(1 - shade, 0.1, 0.55));
+        out.lerp(P.grime, 0.65 * smooth(1 - shade, 0.1, 0.55));
+        for (const eye of eyes) out.multiplyScalar(0.32 + 0.68 * smooth(v.distanceTo(eye), 0.021, 0.066));
         break;
       }
       case TONE.tooth: {
         // Stained at the gum, yellowed through, a few teeth rotten.
-        const id = Math.round((v.x - mouth.x) / 0.0112) * 2 + (v.y > mouth.y ? 1 : 0);
+        const mouth = mouths[which(i)].at;
+        const id = Math.round((v.x - mouth.x) / 0.0112) * 2 + (v.y > mouth.y ? 1 : 0) + Math.round(v.y * 300) * which(i);
         along(P.tooth, t, out);
         if (hash(id + rank.charCodeAt(0)) < 0.18) out.lerp(P.tooth[0], 0.6);
         out.multiplyScalar(0.92 + 0.16 * hash(id * 3.1));
@@ -401,6 +510,11 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
       }
       case TONE.gum:
         out.copy(P.gum);
+        if (rank === "r" && which(i) === 1) {
+          const m = mouths[1];
+          const depth = Math.hypot((v.x - m.at.x) / m.lip, (v.y - m.at.y) / m.lipY);
+          out.multiplyScalar(0.09 + 1.5 * smooth(depth, 0.23, 0.96));
+        }
         break;
       case TONE.eye:
         out.setRGB(0.004, 0.002, 0.002);
@@ -431,28 +545,196 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean, spot: Retur
     // the average hide about this much darker, so keep that depth.
     out.multiplyScalar(shade * (r === TONE.glint ? 1 : DEPTH));
 
-    // Where the part samples the skin texture.
-    if (uv) {
-      const u0 = uv.getX(i),
-        v0 = uv.getY(i);
-      const wet = r === TONE.gum || r === TONE.eye || r === TONE.glint;
-      if (spot && (wet || r === TONE.tooth || r === TONE.cloth)) {
-        // Cloth takes no scales: its weave and filth are in the colour.
-        const s = wet ? spot.wet : r === TONE.cloth ? spot.matte : spot.enamel;
-        uv.setXY(i, s.uv[0], s.uv[1]);
-        out.r /= s.tint.r;
-        out.g /= s.tint.g;
-        out.b /= s.tint.b;
-      } else if (r === TONE.horn || r === TONE.bone || r === TONE.spine || r === TONE.fin)
-        // Stretched along the sweep: growth lines and striations.
-        uv.setXY(i, a * 1.5 + 0.37 * r, t * 0.22);
-      else if (r === TONE.talon) uv.setXY(i, (v.x + v.z) * 26 + v.y * 4, t * 0.2);
-      else if (r === TONE.rope) uv.setXY(i, a * 0.5 + t * 14, t * 1.5 - a * 0.25);
-      else if (r === TONE.leather) uv.setXY(i, u0 * 1.6, v0 * 1.6);
-      else if (r === TONE.skull) uv.setXY(i, u0 * 2.2, v0 * 2.2);
-    }
     col.setXYZ(i, Math.min(1, out.r), Math.min(1, out.g), Math.min(1, out.b));
   }
   col.needsUpdate = true;
-  if (uv) uv.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// Laying each part onto its surface in the atlas (anatomy/monsterSurfaces).
+
+const SURFACE: (MonsterSurface | "gloss")[] = [];
+SURFACE[TONE.skin] = "hide";
+SURFACE[TONE.skull] = "bone";
+SURFACE[TONE.tooth] = "enamel";
+SURFACE[TONE.gum] = "gloss";
+SURFACE[TONE.eye] = "gloss";
+SURFACE[TONE.glint] = "gloss";
+SURFACE[TONE.horn] = "keratin";
+SURFACE[TONE.bone] = "bone";
+SURFACE[TONE.talon] = "keratin";
+SURFACE[TONE.cloth] = "cloth";
+SURFACE[TONE.leather] = "leather";
+SURFACE[TONE.rope] = "cloth";
+SURFACE[TONE.tendril] = "flesh";
+SURFACE[TONE.spine] = "keratin";
+SURFACE[TONE.fin] = "membrane";
+SURFACE[TONE.wing] = "membrane";
+/** Swept parts laid out along their own length (tip at the top of the tile). */
+const SWEPT = new Set<number>([TONE.horn, TONE.spine, TONE.bone, TONE.fin, TONE.tendril]);
+
+type Attr = T.BufferAttribute | T.InterleavedBufferAttribute;
+
+/** Connected parts of a mesh (union-find over its triangles). */
+function components(g: T.BufferGeometry) {
+  const n = g.getAttribute("position").count;
+  const parent = Int32Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  const index = g.index;
+  const join = (a: number, b: number) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+  if (index)
+    for (let t = 0; t + 2 < index.count; t += 3) {
+      join(index.getX(t), index.getX(t + 1));
+      join(index.getX(t), index.getX(t + 2));
+    }
+  for (let i = 0; i < n; i++) parent[i] = find(i);
+  return parent;
+}
+
+/**
+ * The Templars' isotropic projection (as in anatomy/wizardFinish), taken
+ * about the centre of the part at that height: front faces map (x, y), side
+ * faces (z, y), back faces (-x, y), faces turned up or down (x, z), blended
+ * by a sharpened facing. About the centre, the projections nearly agree
+ * where they meet on a rounded body (a limb, a head), so the blend does not
+ * smear the hide the way absolute coordinates would. World units.
+ */
+function project(x: number, y: number, z: number, nrm: Attr, i: number): [number, number] {
+  const nx = nrm.getX(i), ny = nrm.getY(i), nz = nrm.getZ(i);
+  const wx = nx ** 4, wy = ny ** 4, wz = nz ** 4, sum = wx + wy + wz;
+  if (sum < 1e-4) return [x, y];
+  const across = (x * Math.sign(nz || 1) * wz + x * wy + z * Math.sign(nx) * wx) / sum;
+  const up = (y * (wx + wz) + (y - z * Math.sign(ny)) * wy) / sum;
+  return [across, up];
+}
+
+/**
+ * UVs into the monster atlas for every vertex, by what it is made of, from
+ * the final shape; and the colour divided back to the old texture's mean, so
+ * only the surface changes, not the palette.
+ */
+function surfaceMonster(g: T.BufferGeometry, atlas: MonsterAtlas) {
+  const pos = g.getAttribute("position"),
+    nor = g.getAttribute("normal"),
+    col = g.getAttribute("color"),
+    tone = g.getAttribute("tone"),
+    lane = g.getAttribute("lane");
+  if (!pos || !nor || !col || !tone || !lane) return;
+  const n = pos.count;
+  const role = (i: number) => Math.round(tone.getX(i));
+  const part = components(g);
+
+  // Swept parts: each part's rings (one t per ring), their centres, the
+  // path length root to tip and the root's radius.
+  type Sweep = { rings: Map<number, [number, number, number, number]>; lo: number; hi: number; length: number; radius: number };
+  const sweeps = new Map<number, Sweep>();
+  for (let i = 0; i < n; i++) {
+    if (!SWEPT.has(role(i))) continue;
+    let s = sweeps.get(part[i]);
+    if (!s) sweeps.set(part[i], (s = { rings: new Map(), lo: Infinity, hi: -Infinity, length: 0, radius: 0 }));
+    const t = lane.getX(i), key = Math.round(t * 1000);
+    const r = s.rings.get(key) ?? [0, 0, 0, 0];
+    r[0] += pos.getX(i);
+    r[1] += pos.getY(i);
+    r[2] += pos.getZ(i);
+    r[3]++;
+    s.rings.set(key, r);
+    s.lo = Math.min(s.lo, t);
+    s.hi = Math.max(s.hi, t);
+  }
+  for (const s of sweeps.values()) {
+    const keys = [...s.rings.keys()].sort((a, b) => a - b);
+    const centre = (k: number) => {
+      const r = s.rings.get(k)!;
+      return new T.Vector3(r[0] / r[3], r[1] / r[3], r[2] / r[3]);
+    };
+    for (let k = 1; k < keys.length; k++) s.length += centre(keys[k]).distanceTo(centre(keys[k - 1]));
+  }
+  // Root radius: the mean distance of the first ring from its centre.
+  const v = new T.Vector3();
+  const rootCount = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    const s = sweeps.get(part[i]);
+    if (!s || !SWEPT.has(role(i)) || Math.round(lane.getX(i) * 1000) !== Math.round(s.lo * 1000)) continue;
+    const r = s.rings.get(Math.round(s.lo * 1000))!;
+    s.radius += v.fromBufferAttribute(pos, i).distanceTo(new T.Vector3(r[0] / r[3], r[1] / r[3], r[2] / r[3]));
+    rootCount.set(part[i], (rootCount.get(part[i]) ?? 0) + 1);
+  }
+  for (const [id, s] of sweeps) s.radius = Math.max(0.004, s.radius / Math.max(1, rootCount.get(id) ?? 1));
+
+  // Everything else is projected, centred per part and surface so it sits
+  // in the middle of its column.
+  const flat = new Float32Array(2 * n);
+  const isSwept = (i: number) => {
+    const s = SWEPT.has(role(i)) ? sweeps.get(part[i]) : undefined;
+    return s && s.hi - s.lo > 0.5 && s.length > 0.005 ? s : undefined;
+  };
+  // Each part's centre, slice by slice up the figure (interpolated between
+  // slices, so it moves smoothly), so a leaning limb is projected about its
+  // own axis.
+  const STEP = 0.03;
+  const axis = new Map<string, [number, number, number]>();
+  for (let i = 0; i < n; i++) {
+    const key = part[i] + ":" + Math.floor(pos.getY(i) / STEP);
+    const e = axis.get(key) ?? [0, 0, 0];
+    e[0] += pos.getX(i);
+    e[1] += pos.getZ(i);
+    e[2]++;
+    axis.set(key, e);
+  }
+  const axisAt = (i: number): [number, number] => {
+    const k = pos.getY(i) / STEP - 0.5, k0 = Math.floor(k), f = k - k0;
+    const a = axis.get(part[i] + ":" + k0), b = axis.get(part[i] + ":" + (k0 + 1));
+    const ca = a ?? b!, cb = b ?? a!;
+    return [
+      (1 - f) * (ca[0] / ca[2]) + f * (cb[0] / cb[2]),
+      (1 - f) * (ca[1] / ca[2]) + f * (cb[1] / cb[2]),
+    ];
+  };
+  const centre = new Map<string, [number, number]>();
+  for (let i = 0; i < n; i++) {
+    const [sx, sz] = axisAt(i);
+    const [a, b] = project(pos.getX(i) - sx, pos.getY(i), pos.getZ(i) - sz, nor, i);
+    // Keep a continuous hide projection over the shoulder blades. Blending
+    // by the local normal alone reverses the grain at every raised ridge.
+    const back = role(i) === TONE.skin ? lane.getX(i) : 0;
+    flat[2 * i] = T.MathUtils.lerp(a, -pos.getX(i) * 1.1, back);
+    flat[2 * i + 1] = T.MathUtils.lerp(b, pos.getY(i), back);
+    if (isSwept(i)) continue;
+    const key = part[i] + ":" + SURFACE[role(i)];
+    const e = centre.get(key) ?? [0, 0];
+    e[0] += a;
+    e[1]++;
+    centre.set(key, e);
+  }
+
+  const uv = new Float32Array(2 * n);
+  for (let i = 0; i < n; i++) {
+    const surface = SURFACE[role(i)] ?? "hide";
+    let u: number, w: number;
+    const s = isSwept(i);
+    if (surface === "gloss") [u, w] = GLOSS_UV;
+    else if (s) {
+      // Round the part (mirrored, so there is no seam) at the root's
+      // circumference, converging toward the tip as horn does; along it
+      // from the tip, which sits at the top of the tile.
+      const t = (lane.getX(i) - s.lo) / (s.hi - s.lo), a = lane.getY(i);
+      [u, w] = monsterUV(surface, (Math.abs(2 * a - 1) - 0.5) * Math.PI * s.radius, 255.5 / 256 - (1 - t) * s.length * TILE);
+    } else {
+      const [sum, count] = centre.get(part[i] + ":" + surface)!;
+      [u, w] = monsterUV(surface, flat[2 * i] - sum / count, flat[2 * i + 1] * TILE);
+    }
+    uv[2 * i] = u;
+    uv[2 * i + 1] = w;
+    const k = atlas.tint[surface];
+    col.setXYZ(i, col.getX(i) * k[0], col.getY(i) * k[1], col.getZ(i) * k[2]);
+  }
+  g.setAttribute("uv", new T.BufferAttribute(uv, 2));
+  col.needsUpdate = true;
 }

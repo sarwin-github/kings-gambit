@@ -229,7 +229,11 @@ export class EffectsSystem {
     }
   }
 
-  update(delta: number): void {
+  /**
+   * @param delta simulation step (a hit-stop slows it to a crawl)
+   * @param flashDelta wall-clock step for the flashes, which must stay brief
+   */
+  update(delta: number, flashDelta = delta): void {
     for (let i = this.puffs.length - 1; i >= 0; i -= 1) {
       const puff = this.puffs[i];
       if (puff.delay > 0) {
@@ -291,7 +295,7 @@ export class EffectsSystem {
 
     for (let i = this.flashes.length - 1; i >= 0; i -= 1) {
       const flash = this.flashes[i];
-      flash.life += delta;
+      flash.life += flashDelta;
       const t = flash.life / flash.maxLife;
       const material = flash.sprite.material as THREE.SpriteMaterial;
       material.opacity = Math.max(0, 1 - t);
@@ -321,20 +325,59 @@ export class EffectsSystem {
   }
 }
 
-/** Decaying positional camera shake, applied after the controls update. */
+/**
+ * Decaying positional camera shake, applied after the controls update, plus
+ * the punch of a heavy blow: the lens lurches toward the hit and springs back,
+ * and the field of view snaps in for an instant. Toned right down when the
+ * player has asked the system for reduced motion.
+ */
 export class ShakeSystem {
   private trauma = 0;
   private elapsed = 0;
+  private readonly kickDir = new THREE.Vector3();
+  private kickAmp = 0;
+  private kickAge = 0;
+  private fovAmp = 0;
+  private fovAge = 0;
+  private readonly calm =
+    typeof window !== "undefined" && typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   readonly offset = new THREE.Vector3();
+  /** Degrees to narrow the lens by this frame. */
+  fov = 0;
 
   add(amount: number): void {
-    this.trauma = Math.min(1, this.trauma + amount);
+    this.trauma = Math.min(1, this.trauma + amount * (this.calm ? 0.35 : 1));
+  }
+
+  /**
+   * A directional kick: the camera is shoved `amount` world units along `dir`
+   * and springs back, while the lens narrows by `zoom` degrees.
+   */
+  punch(dir: THREE.Vector3, amount: number, zoom = 0): void {
+    const scale = this.calm ? 0.3 : 1;
+    const live = this.kickAmp * Math.exp(-this.kickAge * 9);
+    this.kickDir.copy(dir).normalize();
+    this.kickAmp = Math.min(0.5, live + amount * scale);
+    this.kickAge = 0;
+    const lens = this.fovAmp * Math.exp(-this.fovAge * 9);
+    this.fovAmp = Math.min(9, lens + zoom * scale);
+    this.fovAge = 0;
   }
 
   update(delta: number): void {
     this.elapsed += delta;
+    this.kickAge += delta;
+    this.fovAge += delta;
+    const kick = this.kickAmp > 0 ? this.kickAmp * Math.exp(-this.kickAge * 9) * Math.cos(this.kickAge * 24) : 0;
+    if (this.kickAmp > 0 && this.kickAge > 0.8) this.kickAmp = 0;
+    this.fov = this.fovAmp > 0 ? this.fovAmp * Math.exp(-this.fovAge * 9) : 0;
+    if (this.fovAmp > 0 && this.fovAge > 0.8) {
+      this.fovAmp = 0;
+      this.fov = 0;
+    }
     if (this.trauma <= 0) {
-      this.offset.set(0, 0, 0);
+      this.offset.copy(this.kickDir).multiplyScalar(kick);
       return;
     }
     this.trauma = Math.max(0, this.trauma - delta * 1.9);
@@ -343,6 +386,6 @@ export class ShakeSystem {
       Math.sin(this.elapsed * 47) * magnitude,
       Math.sin(this.elapsed * 61 + 1.3) * magnitude * 0.7,
       Math.sin(this.elapsed * 53 + 2.1) * magnitude,
-    );
+    ).addScaledVector(this.kickDir, kick);
   }
 }

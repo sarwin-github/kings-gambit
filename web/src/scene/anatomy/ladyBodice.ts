@@ -47,7 +47,11 @@ function shellAt(y: number, a: number, lift = 0) {
   const [ux, uz] = unit(a);
   // The collarbones: the front of the chest is flatter and a touch forward.
   const chest = Math.max(0, Math.cos(a)) ** 4 * T.MathUtils.smoothstep(y, 0.86, 0.96) * (1 - T.MathUtils.smoothstep(y, 0.96, 0.99));
-  return new T.Vector3((w + lift) * ux, y, z + (d + lift + 0.006 * chest) * uz);
+  const x = w * ux;
+  const roll = (dx: number) => Math.exp(-((dx / 0.045) ** 2));
+  const drape = (0.014 + 0.032 * (roll(x - 0.054) + roll(x + 0.054))) *
+    Math.max(0, uz) * (1 - T.MathUtils.smoothstep(y, 0.831, 0.953));
+  return new T.Vector3((w + lift) * ux, y, z + (d + lift + 0.006 * chest) * uz + drape);
 }
 
 function loftShell() {
@@ -73,7 +77,7 @@ function loftShell() {
 }
 
 /** Height of the band's centre line round the body: dips a little over the bust, rides higher behind. */
-const bandY = (a: number) => 0.872 - 0.028 * Math.abs(Math.sin(a)) ** 3 + 0.006 * Math.max(0, -Math.cos(a)) ** 2;
+const bandY = (a: number) => 0.872 - 0.01 * Math.max(0, Math.cos(a)) ** 18 - 0.028 * Math.abs(Math.sin(a)) ** 3 + 0.006 * Math.max(0, -Math.cos(a)) ** 2;
 
 /**
  * The folded band: a soft roll of cloth swept round the shoulder shell,
@@ -85,12 +89,12 @@ function band() {
     const a = (i / count) * Math.PI * 2;
     const arm = Math.abs(Math.sin(a)) ** 6;
     const y = bandY(a);
-    const c = shellAt(y, a, 0.004);
+    const c = shellAt(y, a, 0.002);
     const [ux, uz] = unit(a);
     const out = new T.Vector3(ux, 0, uz).normalize();
     const crease = Math.sin(9 * a + 2 * Math.sin(3 * a));
     const height = 0.019 + 0.005 * arm;
-    const depth = 0.007 + 0.009 * arm + 0.003 * crease;
+    const depth = 0.005 + 0.011 * arm + 0.0015 * crease;
     for (let j = 0; j < ring; j++) {
       const p = (j / ring) * Math.PI * 2;
       // Flat against the body on its inner face, rounded outside.

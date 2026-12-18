@@ -10,8 +10,62 @@ describe.each(Object.keys(armies) as Army[])("%s figures", (army) => {
         const { scene, clips } = figure(army, side, rank);
         const body = scene.getObjectByName("Livery") as SkinnedMesh;
         expect(body.isSkinnedMesh).toBe(true);
-        // Monsters add a wrist bone per arm so the claws can trail (armyRig).
-        expect(body.skeleton.bones).toHaveLength(army === "monsters" ? 15 : 13);
+        if (army === "monsters") {
+          const yaw = clips.idle.tracks.find((t) => t.name === "Head.rotation[y]")!;
+          expect(yaw.values.every((v) => v === 0)).toBe(true);
+          const joints = body.geometry.getAttribute("skinIndex");
+          const weights = body.geometry.getAttribute("skinWeight");
+          const torso = body.skeleton.bones.findIndex((bone) => bone.name === "Torso");
+          for (const side of ["L", "R"]) {
+            const ankle = scene.getObjectByName("Foot" + side)!;
+            const knee = scene.getObjectByName("Knee" + side)!;
+            expect(ankle.parent).toBe(knee);
+            expect(ankle.position.x).toBeCloseTo(0);
+            expect(ankle.position.z + knee.position.z).toBeCloseTo(-0.006, 3);
+          }
+          const shoulders = new Set<string>();
+          for (let i = 0; i < joints.count; i++) {
+            if (joints.getX(i) !== torso || weights.getY(i) < 0.1 || weights.getY(i) > 0.9) continue;
+            const name = body.skeleton.bones[joints.getY(i)].name;
+            if (name.startsWith("Arm")) shoulders.add(name);
+          }
+          expect(shoulders).toEqual(new Set(["ArmL", "ArmR"]));
+          const tissue = scene.getObjectByName("Barbels") as SkinnedMesh;
+          expect(tissue.skeleton).toBe(body.skeleton);
+          const animation = new AnimationMixer(scene);
+          animation.clipAction(clips.idle).play();
+          animation.update(clips.idle.duration / 4);
+          expect(tissue.morphTargetInfluences?.[1]).toBeCloseTo(1);
+          if (rank === "r") {
+            const bite = tissue.morphTargetDictionary!.bite;
+            const travel = tissue.geometry.morphAttributes.position[bite].array;
+            expect(travel.some(value => value > 0.04)).toBe(true);
+            expect(travel.some(value => value < -0.04)).toBe(true);
+            animation.setTime(clips.idle.duration * 0.55);
+            expect(tissue.morphTargetInfluences![bite]).toBeLessThan(0.05);
+            animation.setTime(clips.idle.duration * 0.72);
+            expect(tissue.morphTargetInfluences![bite]).toBeCloseTo(1);
+          }
+          animation.stopAllAction();
+        }
+        // Monster wrists add two bones. Only the queen also has wings.
+        const winged = army === "monsters" && rank === "q";
+        if (winged) expect(body.skeleton.bones.map(b => b.name)).toEqual(expect.arrayContaining(["WingL", "WingR"]));
+        const mantle = army === "templars" && (rank === "p" || rank === "r" || rank === "n");
+        expect(body.skeleton.bones).toHaveLength(winged ? 17 : mantle ? 16 : army === "monsters" ? 15 : 13);
+        if (mantle) {
+          const cape = scene.getObjectByName("Livery-cape") as SkinnedMesh;
+          expect(cape.skeleton).toBe(body.skeleton);
+          for (const name of ["MantleL", "MantleR"]) {
+            const id = cape.skeleton.bones.findIndex(b => b.name === name);
+            expect(cape.geometry.getAttribute("skinIndex").array.includes(id)).toBe(true);
+            for (const clip of [clips.idle, clips.walk, clips.run]) {
+              const swing = clip.tracks.find(t => t.name === name + ".rotation[x]")!.values;
+              expect(swing[0]).toBeCloseTo(swing[swing.length - 1]);
+              expect(Math.max(...swing) - Math.min(...swing)).toBeGreaterThan(0.04);
+            }
+          }
+        }
         if (army === "templars" && (rank === "b" || rank === "n")) {
           const head = scene.getObjectByName("Head")!;
           if (rank === "n") expect(scene.getObjectByName("Portrait-adept")?.parent).toBe(head);
@@ -53,6 +107,13 @@ describe("fitted uniforms", () => {
           rank === "k" ? "Portrait-sage" : "Portrait-lady",
         )!;
         expect(face.parent).toBe(scene.getObjectByName("Head"));
+        if (army === "wizards" && rank === "k") {
+          expect(scene.getObjectByName("Monocle")?.parent).toBe(face);
+        }
+        if (army === "wizards" && rank === "q") {
+          expect(scene.getObjectByName("QueenStaffGarland")?.parent).toBe(scene.getObjectByName("ElbowR"));
+          expect(body.geometry.getAttribute("uv").count).toBe(body.geometry.getAttribute("position").count);
+        }
         const mixer = new AnimationMixer(scene);
         mixer.clipAction(clips.walk).play();
         mixer.update(0.31);

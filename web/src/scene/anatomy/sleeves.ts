@@ -158,14 +158,14 @@ export function wizardSleeves(scene: T.Object3D, rank: PieceKind, idle?: T.Anima
     // The sleeve's shape: a full shoulder, an easy upper arm and a forearm
     // that opens into the bell. The queen's are slimmer and longer-hanging.
     const slim = queen ? 0.86 : 1;
-    const rS = 0.06 * slim, rE = 0.05 * slim, rBell = Math.max(2.2 * wristR, 0.062) * (queen ? 0.96 : 1);
+    const rS = queen ? 0.06 * slim : 0.074, rE = 0.05 * slim, rBell = Math.max(2.2 * wristR, 0.062) * (queen ? 0.96 : 1);
     const radius = (i: number) => {
       let r: number;
       if (i <= iS) r = rS * (0.5 + 0.5 * Math.sin(((i / Math.max(1, iS)) * Math.PI) / 2));
       else if (i <= iE) {
         const f = (i - iS) / Math.max(1, iE - iS);
         // A rounded deltoid just under the capelet, easing toward the elbow.
-        r = (rS + (rE - rS) * smooth(f, 0, 1)) * (1 + 0.06 * Math.sin(Math.PI * Math.min(1, f * 1.8)));
+        r = (rS + (rE - rS) * smooth(f, 0, 1)) * (1 + (queen ? 0.06 : 0.105) * Math.sin(Math.PI * Math.min(1, f * 1.8)));
       } else {
         const u = (i - iE) / Math.max(1, iW - iE);
         r = rE + (rBell - rE) * smooth(u, 0.05, 1) ** 1.25;
@@ -208,6 +208,12 @@ export function wizardSleeves(scene: T.Object3D, rank: PieceKind, idle?: T.Anima
           // back edge of the capelet and the cloak.
           const backHead = queen ? 0 : smooth(-dir.z, 0.15, 0.75) * (1 - smooth(i, iS + 0.5 * (iE - iS), iE));
           const point = c.clone().addScaledVector(dir, Math.max(Math.min(r0, reach(i) + 0.005), r0 * (1 - 0.14 * backHead)) + fold - inset);
+          if (!queen && i < iE) {
+            // The deltoid wraps forward and back from the shoulder joint.
+            const cap = smooth(i, 0, iS + 2) * (1 - smooth(i, iS + 2, iE));
+            point.z += 0.009 * dir.z * cap;
+            point.y += 0.012 * cap;
+          }
           point.addScaledVector(gPerp, sag * k * hang).addScaledVector(t, gAlong * 0.35 * sag * k * hang);
           // The opening slants: the hanging edge reaches past the wrist, the
           // upper edge stops a little short of it.

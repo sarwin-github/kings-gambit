@@ -18,7 +18,7 @@ export type HandPose =
   | { kind: "grip"; radius: number }
   | { kind: "relaxed" }
   | { kind: "open" }
-  | { kind: "claw" };
+  | { kind: "claw"; heavy?: boolean };
 
 /** One mesh of a hand, tagged with what it is made of so the caller can colour it. */
 export interface HandPart {
@@ -340,7 +340,14 @@ export function buildHand(style: HandStyle, pose: HandPose, side: 1 | -1, length
     put("trim", "trim", gauntletTrim(p, s), 0.0007 * s);
   } else if (claw) {
     // Three long fingers and a thumb: drop the ring finger and spread the rest.
-    const lean: Pose = { ...p, fingers: [p.fingers[0], p.fingers[1], p.fingers[3]], radii: [p.radii[0], p.radii[1], p.radii[3]].map((r) => r.map((x) => x * 1.15)) };
+    const heavy = pose.kind === "claw" && pose.heavy;
+    const girth = (r: number[]) => r.map((x, j) => x * (heavy ? 1.24 - 0.03 * j : 1));
+    const lean: Pose = {
+      ...p,
+      fingers: [p.fingers[0], p.fingers[1], p.fingers[3]],
+      radii: [p.radii[0], p.radii[1], p.radii[3]].map((r) => girth(r).map((x) => x * 1.15)),
+      thumbR: girth(p.thumbR),
+    };
     put("flesh", "skin", [...palmPrims(s * body, 1.08), ...fingerPrims(lean, s * body, 0, 2.2)], 0.0019 * s * body);
     put("talons", "talon", talonPrims(lean, s, 1.15), 0.0012 * s);
   } else {

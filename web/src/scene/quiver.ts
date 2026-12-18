@@ -38,12 +38,16 @@ export function equipQuiver(scene: T.Group, rank: "n" | "b") {
     parts: T.BufferGeometry[] = [];
   const length = thigh ? 0.298 : 0.442,
     width = thigh ? 0.046 : 0.065;
+  // The knight's quiver rides the outside of his left thigh, forward and
+  // nearly upright: further back and leaning back, the idle spear's butt
+  // sat in its mouth among the nocks. (The right thigh is the shield's:
+  // it swept through a quiver there in the walk and the thrust.)
   const base = thigh
-    ? new T.Vector3(0.191, 0.239, -0.031)
+    ? new T.Vector3(0.191, 0.239, 0.03)
     // The foot sits on the cloak; the axis leans back so the mouth stays put.
     : new T.Vector3(-0.115, 0.565, -0.151);
   const axis = thigh
-    ? new T.Vector3(0.06, 1, -0.25)
+    ? new T.Vector3(0.06, 1, -0.1)
     : new T.Vector3(0.62, 1, -0.05);
   const orientation = new T.Quaternion().setFromUnitVectors(
     new T.Vector3(0, 1, 0),
@@ -133,21 +137,27 @@ export function equipQuiver(scene: T.Group, rank: "n" | "b") {
   // Bridge the case to the thigh harness or the rear of the cuirass.
   for (const f of [0.42, 0.78]) {
     if (thigh) {
+      // A flat leather strap round the case, and a short flat tab from it
+      // into the thigh harness, with a buckle on the tab. (Thin loops of
+      // tube had stood out as rods between case and thigh.)
+      // Clear of the brass-and-leather bands at 0.76.
+      const at = f > 0.5 ? 0.6 : f;
+      const r = width * (0.77 + at * 0.25) + 0.003;
+      add(new T.CylinderGeometry(r, r, 0.017, 20, 1, true), 0x38261e, 0, length * at, 0);
+      const toward = Math.atan2(-0.766, 0.644);
       add(
-        new T.TorusGeometry(0.051, 0.007, 6, 24)
-          .scale(1, 1.18, 1.2)
-          .rotateX(Math.PI / 2),
+        new T.BoxGeometry(0.006, 0.017, 0.07).translate(0, 0, r + 0.025).rotateY(toward),
         0x38261e,
-        -0.069,
-        length * f,
-        0.058,
+        0,
+        length * at,
+        0,
       );
       add(
-        new T.BoxGeometry(0.045, 0.018, 0.03),
+        new T.BoxGeometry(0.012, 0.021, 0.016).translate(0, 0, r + 0.008).rotateY(toward),
         brass,
-        -0.039,
-        length * f,
-        0.024,
+        0,
+        length * at,
+        0,
       );
     } else {
       add(

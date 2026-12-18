@@ -1,5 +1,6 @@
 import * as T from "three";
 import { MarchingCubes } from "three/examples/jsm/objects/MarchingCubes.js";
+import { storeGeometry, storedGeometry } from "../figureCache";
 
 /**
  * Signed-distance modelling for organic parts (hands, feet, claws).
@@ -126,6 +127,12 @@ const cache = new Map<string, T.BufferGeometry>();
 export function mesh(key: string, prims: Prim[], cell = 0.0017): T.BufferGeometry {
   const hit = cache.get(key);
   if (hit) return hit.clone();
+  // Made by an earlier launch of this build (figureCache: board figures only).
+  const stored = storedGeometry("sdf", key);
+  if (stored) {
+    cache.set(key, stored);
+    return stored.clone();
+  }
 
   const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
   for (const p of prims)
@@ -214,6 +221,7 @@ export function mesh(key: string, prims: Prim[], cell = 0.0017): T.BufferGeometr
   g.setAttribute("cavity", new T.Float32BufferAttribute(cav, 1));
   g.setIndex(idx);
   cache.set(key, g);
+  storeGeometry("sdf", key, g);
   return g.clone();
 }
 

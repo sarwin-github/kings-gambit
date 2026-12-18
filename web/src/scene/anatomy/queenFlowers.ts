@@ -93,10 +93,35 @@ function leafGeo(length: number, c: RGB) {
   return g;
 }
 
+/** A single flowering vine in the crescent's local frame. */
+export function staffGarland(white: boolean) {
+  const green = lin(white ? 0x789353 : 0x597344);
+  const petals = lin(white ? 0xffd6cb : 0xcd4056);
+  const inner = lin(white ? 0xc96764 : 0x801633);
+  const vine = new T.CatmullRomCurve3([
+    [0, -0.078, -0.009], [-0.012, -0.055, 0], [0, -0.036, 0.012],
+    [0.014, -0.012, 0.005], [0, 0.009, 0.01], [-0.028, 0.022, 0.008],
+    [-0.045, 0.045, 0.005],
+  ].map(([x, y, z]) => new T.Vector3(x, y, z)));
+  const parts = [tint(new T.TubeGeometry(vine, 28, 0.0025, 6), green)];
+  for (const [t, angle, tilt, size] of [
+    [0.22, 1.1, 0.45, 0.029], [0.4, -1.48, 0, 0.034], [0.62, -0.95, -0.5, 0.04],
+    [0.76, 1.95, 0.5, 0.037], [0.88, 1.17, -0.3, 0.036], [0.94, 0.47, 0, 0.032],
+  ]) {
+    const p = vine.getPoint(t);
+    parts.push(leafGeo(size, green).rotateX(tilt).rotateZ(angle).translate(p.x, p.y, p.z));
+  }
+  parts.push(blossom(0.026, petals, inner, lin(0xf0bc4e), 0.3).rotateY(-0.35).translate(-0.026, 0.023, 0.016));
+  parts.push(blossom(0.018, petals, inner, lin(0xf0bc4e)).rotateY(0.6).translate(0.014, -0.006, 0.014));
+  parts.push(bud(0.009, petals, green).rotateX(-1).translate(-0.046, 0.047, 0.006));
+  return mergeGeometries(parts.map(clean))!;
+}
+
 export function queenFlowers(scene: T.Object3D, white: boolean) {
   const face = scene.getObjectByName("Portrait-lady") as T.Mesh | undefined;
   const gown = scene.getObjectByName("QueenGown") as T.SkinnedMesh | undefined;
   if (!face) return;
+  unbakeHairEdges(scene);
   const P = white
     ? { a: lin(0xf2c4c4), b: lin(0xf6eedb), heart: lin(0xd9a93a), leaf: lin(0x6f8a4e) }
     : { a: lin(0x9a2238), b: lin(0x6a4482), heart: lin(0xc9962e), leaf: lin(0x46633a) };
@@ -135,7 +160,8 @@ export function queenFlowers(scene: T.Object3D, white: boolean) {
     const R = 0.021 / s;
     const at1 = new T.Vector3(surf(0.16, -0.025) + 0.006 / s, 0.16, -0.025);
     const at2 = new T.Vector3(surf(0.185, -0.055) + 0.004 / s, 0.185, -0.055);
-    const at3 = new T.Vector3(surf(0.135, -0.055) + 0.003 / s, 0.135, -0.055);
+    // The bud tucked in just below and behind the rose, on the same hair.
+    const at3 = new T.Vector3(at1.x - 0.004 / s, 0.142, -0.045);
     const parts = [
       place(blossom(R, P.a, P.b, P.heart, 0.3), at1, new T.Vector3(1, 0.25, 0.35)),
       place(blossom(R * 0.78, P.b, P.a, P.heart, 1.1), at2, new T.Vector3(1, 0.45, -0.2)),
@@ -179,4 +205,35 @@ function clean(g: T.BufferGeometry) {
   const out = g.index ? g : g.setIndex([...Array(g.getAttribute("position").count).keys()]);
   out.computeVertexNormals();
   return out;
+}
+
+/**
+ * The edge bake (anatomy/edges) lifts thin convex rims toward grey, which on
+ * the queen's hair (anatomy/queenGown) catches the soft tips and side edges
+ * as pale streaks. Keep its shading and the grade, but cap each vertex at its
+ * own cast colour times the grade's typical gain.
+ */
+function unbakeHairEdges(scene: T.Object3D) {
+  const hair = scene.getObjectByName("Livery") as T.Mesh | undefined;
+  const cast = hair?.geometry.userData.queenHair as Float32Array | undefined;
+  const col = hair?.geometry.getAttribute("color");
+  if (!hair || !cast || !col || col.count * 3 !== cast.length) return;
+  const g = hair.geometry;
+  if (g.userData.hairUV) {
+    g.setAttribute("uv", new T.BufferAttribute(g.userData.hairUV, 2));
+    delete g.userData.hairUV;
+  }
+  const gains: number[] = [];
+  for (let i = 0; i < col.count; i += 7) {
+    const a = cast[3 * i] + cast[3 * i + 1] + cast[3 * i + 2];
+    if (a > 1e-4) gains.push((col.getX(i) + col.getY(i) + col.getZ(i)) / a);
+  }
+  gains.sort((a, b) => a - b);
+  const gain = gains[Math.floor(gains.length * 0.6)] ?? 1;
+  for (let i = 0; i < col.count; i++) {
+    const r = col.getX(i), g = col.getY(i), b = col.getZ(i);
+    const cap = (cast[3 * i] + cast[3 * i + 1] + cast[3 * i + 2]) * gain, now = r + g + b;
+    if (now > cap && now > 0) col.setXYZ(i, (r * cap) / now, (g * cap) / now, (b * cap) / now);
+  }
+  col.needsUpdate = true;
 }

@@ -5,6 +5,8 @@ import * as THREE from "three";
 import type { Faction, PieceKind } from "../core/types";
 
 const SIZE = 256;
+/** Floating crests are drawn larger and mipmapped down, so they stay crisp at 30 px. */
+const BADGE_SIZE = 512;
 
 // Perspective-independent widths as a fraction of the camera's focal length.
 // At 46 degrees these are 27–31 px tall on an 800 px board.
@@ -17,31 +19,75 @@ export const BADGE_SCALE: Record<PieceKind, number> = {
   k: 0.033,
 };
 
+/**
+ * Render layer of the floating crests. With post-processing on they are drawn
+ * after the composer (PostFX.render), straight to the canvas, so bloom, tone
+ * mapping and the grade never brighten them.
+ */
+export const OVERLAY_LAYER = 7;
+
 /** Height above the figure's crown where its badge floats. */
 export const BADGE_LIFT = 0.3;
 
-function canvas2d(): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+function canvas2d(size = SIZE): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
   const canvas = document.createElement("canvas");
-  canvas.width = SIZE;
-  canvas.height = SIZE;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("2d canvas unavailable");
   return { canvas, ctx };
 }
 
-// Bold outlines in a 100 x 100 view box. The bishop's cut and the knight's
-// eye use even-odd fill so their details work on either background.
-const SILHOUETTES: Record<PieceKind, string> = {
-  p: "M50 20a15 15 0 0 1 9 27h6v8h-6q1 10 12 17v6H29v-6q11-7 12-17h-6v-8h6a15 15 0 0 1 9-27Z",
-  r: "M24 24h12v10h8V24h12v10h8V24h12v20l-9 6v16l8 5v7H25v-7l8-5V50l-9-6Z M34 42h32v4H34Z",
-  n: "M25 78v-7l7-4q3-11 16-21L30 54l-8-10 15-15 1-11 11 8 7-9q22 13 15 50l5 4v7Z M39 35a4 4 0 1 0 8 0a4 4 0 1 0-8 0Z",
-  b: "M50 14a6 6 0 0 1 4 11l5 5-15 17 6 5 15-17q13 14-3 23H38q-18-12 8-33a6 6 0 0 1 4-11Z M35 61h30v6l10 5v6H25v-6l10-5Z",
-  q: "M20 31l21 14 9-24 9 24 21-14-13 31H33Z M30 66h40l5 12H25Z M45 21a5 5 0 1 0 10 0a5 5 0 1 0-10 0Z",
-  k: "M45 14h10v8h9v9h-9v10q27-14 22 6l-11 15H34L23 47q-5-20 22-6V31h-9v-9h9Z M32 66h36l7 12H25Z",
+// Classic Staunton silhouettes in a 100 x 100 view box, each standing on a
+// plinth. `body` is filled in the glyph colour; `cut` (the knight's eye, the
+// bishop's mitre slit) is then knocked back out in the plate's colour.
+interface Glyph {
+  body: string;
+  cut?: string;
+}
+
+const circle = (x: number, y: number, r: number) =>
+  `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
+
+const PLINTH = "M23 78h54v7H23Z";
+
+const GLYPHS: Record<PieceKind, Glyph> = {
+  p: {
+    body: "M50 15a12 12 0 0 1 8 21l7 5v6h-6c1 9 5 15 12 21v7H29v-7c7-6 11-12 12-21h-6v-6l7-5a12 12 0 0 1 8-21Z " + PLINTH,
+  },
+  r: {
+    body: "M27 15h10v8h7v-8h12v8h7v-8h10v18l-8 6v24l8 6v7H27v-7l8-6V39l-8-6Z " + PLINTH,
+    cut: "M31 34h38v2.6H31Z",
+  },
+  n: {
+    body: "M33 75c0-10 6-17 14-22l-8-2-8 6-7-5-1-7c7-9 13-15 20-19l0-11 6 6 4-8 5 9c11 7 17 21 16 38l-1 15Z " + PLINTH,
+    cut: circle(43, 33, 2.9),
+  },
+  b: {
+    body: circle(50, 14, 5.5) + " M50 21c11 8 17 18 13 33H37c-4-15 2-25 13-33Z M35 57h30v5H35Z M40 63h20c1 6 4 10 10 13H30c6-3 9-7 10-13Z " + PLINTH,
+    cut: "M55.2 28.4l3 2.4-10.4 12.6-3-2.4Z",
+  },
+  q: {
+    body:
+      "M20 30l11 13 4-23 9 18 6-24 6 24 9-18 4 23 11-13-9 31H29Z M29 64h42l3 10H26Z " +
+      [circle(20, 29, 3.6), circle(35, 19, 3.6), circle(50, 12, 3.8), circle(65, 19, 3.6), circle(80, 29, 3.6)].join(" ") +
+      " " + PLINTH,
+  },
+  k: {
+    body: "M46.5 6h7v6.5H60v7h-6.5V27h-7v-7.5H40v-7h6.5Z M50 31c-15-8-30-2-26 12l8 19h36l8-19c4-14-11-20-26-12Z M30 65h40l3 9H27Z " + PLINTH,
+    cut: "M48.6 36h2.8v23h-2.8Z",
+  },
 };
 
-function drawRank(ctx: CanvasRenderingContext2D, kind: PieceKind): void {
-  ctx.fill(new Path2D(SILHOUETTES[kind]), "evenodd");
+function drawRank(ctx: CanvasRenderingContext2D, kind: PieceKind, cutColour: string): void {
+  const glyph = GLYPHS[kind];
+  ctx.fill(new Path2D(glyph.body));
+  if (!glyph.cut) return;
+  ctx.save();
+  ctx.shadowColor = "transparent";
+  ctx.fillStyle = cutColour;
+  ctx.fill(new Path2D(glyph.cut));
+  ctx.restore();
 }
 
 // ------------------------------------------------------------ tactical tokens
@@ -155,7 +201,7 @@ export function tacticalTokenTexture(kind: PieceKind, faction: Faction): THREE.C
   ctx.shadowBlur = 2.5;
   ctx.shadowOffsetY = faction === "w" ? -1 : 1;
   ctx.fillStyle = theme.glyph;
-  drawRank(ctx, kind);
+  drawRank(ctx, kind, theme.plateIn);
   ctx.restore();
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -170,27 +216,98 @@ export function tacticalTokenTexture(kind: PieceKind, faction: Faction): THREE.C
 
 const cache = new Map<string, THREE.CanvasTexture>();
 
-/** Cached badge texture for one kind + faction. */
+interface CrestTheme {
+  /** Plate gradient, lit from the upper left. */
+  plateHi: string;
+  plateLo: string;
+  /** Gilt rim, top to bottom. */
+  rim: [string, string, string];
+  hairline: string;
+  /** Glyph gradient, top to bottom. */
+  glyph: [string, string];
+  /** Emboss: the glyph's lit or shadowed edge. */
+  emboss: string;
+  embossY: number;
+}
+
+const CREST_THEMES: Record<Faction, CrestTheme> = {
+  w: {
+    plateHi: "#fffdf5",
+    plateLo: "#ddd0b0",
+    rim: ["#fff1bd", "#c99a45", "#6e4a1b"],
+    hairline: "rgba(110,78,28,0.55)",
+    glyph: ["#27304a", "#080c16"],
+    emboss: "rgba(255,255,255,0.85)",
+    embossY: 0.9,
+  },
+  b: {
+    plateHi: "#323b52",
+    plateLo: "#0a0d16",
+    rim: ["#ffe7a6", "#c48a35", "#5e3a12"],
+    hairline: "rgba(236,190,110,0.45)",
+    glyph: ["#fff1c9", "#d9a04a"],
+    emboss: "rgba(0,0,0,0.85)",
+    embossY: 1.1,
+  },
+};
+
+/**
+ * Cached crest texture for one kind + faction: a gilt-rimmed medallion with
+ * the rank's silhouette, ink on ivory for White and gold on night-blue for
+ * Black, with a soft shadow so it separates from any background.
+ */
 export function rankBadgeTexture(kind: PieceKind, faction: Faction): THREE.CanvasTexture {
   const key = `${faction}${kind}`;
   const cached = cache.get(key);
   if (cached) return cached;
 
-  const { canvas, ctx } = canvas2d();
-  const white = faction === "w";
-  ctx.scale(SIZE / 100, SIZE / 100);
+  const theme = CREST_THEMES[faction];
+  const { canvas, ctx } = canvas2d(BADGE_SIZE);
+  ctx.scale(BADGE_SIZE / 100, BADGE_SIZE / 100);
+
+  // Gilt rim with a drop shadow underneath.
+  const rim = ctx.createLinearGradient(0, 4, 0, 96);
+  rim.addColorStop(0, theme.rim[0]);
+  rim.addColorStop(0.5, theme.rim[1]);
+  rim.addColorStop(1, theme.rim[2]);
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.6)";
+  ctx.shadowBlur = 3;
+  ctx.shadowOffsetY = 1.2;
   ctx.beginPath();
-  ctx.arc(50, 50, 46.5, 0, Math.PI * 2);
-  ctx.fillStyle = white ? "#fff9e9" : "#101522";
+  ctx.arc(50, 49.5, 45, 0, Math.PI * 2);
+  ctx.fillStyle = rim;
   ctx.fill();
-  ctx.strokeStyle = white ? "#121828" : "#ffcd86";
-  ctx.lineWidth = 5;
+  ctx.restore();
+
+  // Plate.
+  const plate = ctx.createRadialGradient(40, 36, 3, 50, 50, 42);
+  plate.addColorStop(0, theme.plateHi);
+  plate.addColorStop(1, theme.plateLo);
+  ctx.beginPath();
+  ctx.arc(50, 49.5, 41, 0, Math.PI * 2);
+  ctx.fillStyle = plate;
+  ctx.fill();
+  ctx.strokeStyle = theme.hairline;
+  ctx.lineWidth = 0.9;
+  ctx.beginPath();
+  ctx.arc(50, 49.5, 38.6, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = white ? "#080f1d" : "#ffffff";
-  ctx.translate(50, 52);
-  ctx.scale(1.1, 1.1);
-  ctx.translate(-50, -50);
-  drawRank(ctx, kind);
+
+  // Glyph, embossed onto the plate.
+  ctx.save();
+  ctx.translate(50, 50.5);
+  ctx.scale(0.84, 0.84);
+  ctx.translate(-50, -46.5);
+  const ink = ctx.createLinearGradient(0, 8, 0, 86);
+  ink.addColorStop(0, theme.glyph[0]);
+  ink.addColorStop(1, theme.glyph[1]);
+  ctx.fillStyle = ink;
+  ctx.shadowColor = theme.emboss;
+  ctx.shadowBlur = 0.6;
+  ctx.shadowOffsetY = theme.embossY;
+  drawRank(ctx, kind, theme.plateHi);
+  ctx.restore();
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;

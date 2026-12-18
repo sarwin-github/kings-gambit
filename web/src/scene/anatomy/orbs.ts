@@ -1,43 +1,47 @@
 import * as T from "three";
+import { measureHand, PALM } from "./handProps";
 
 /**
- * A few small glowing orbs hovering behind the wizard king's shoulders,
- * drifting and bobbing slowly. Each is a bright unlit core inside a soft
- * additive halo, hung from the Torso bone so it follows the body.
+ * Three small glowing orbs hovering over the wizard king's open, upturned
+ * free hand (armyRig stance turns it palm up), a loose cluster at different
+ * heights, clear of the fingers. Each is a bright unlit core inside a soft
+ * graded halo of nested additive shells. They are rigid children of the
+ * forearm bone (ElbowL), so they ride the hand through every clip.
  *
- * The orbs cast no shadow and are left out of picking.
+ * Static: the game clones every piece material, and a clone keeps no shader
+ * or render hooks (the orbs once drifted in a custom vertex shader). Their
+ * materials keep their own colours in the game (`portrait`: no faction tint,
+ * which would also give an unlit material an emissive it has no slot for).
+ * They cast no shadow and are left out of picking.
  */
-// (They used to drift in a custom vertex shader, but the game clones every
-// piece material, and the cloned orb materials broke whole frames in
-// refreshUniformsCommon. They now hold still relative to the body, riding
-// its idle sway; no custom shader.)
-const drifting = (_material: T.Material, _phase: number) => {};
-
 export function kingOrbs(scene: T.Object3D, white: boolean) {
-  const torso = scene.getObjectByName("Torso");
-  if (!torso) return;
   scene.updateMatrixWorld(true);
-  // Behind the shoulders and the head, in the torso's frame: placed from
-  // the shoulder joints so they sit right after the body is reshaped.
-  const toTorso = new T.Matrix4().copy(torso.matrixWorld).invert();
-  const shoulder = (name: string) =>
-    new T.Vector3().setFromMatrixPosition(scene.getObjectByName(name)!.matrixWorld).applyMatrix4(toTorso);
-  const l = shoulder("ArmL"),
-    r = shoulder("ArmR");
-  const mid = l.clone().add(r).multiplyScalar(0.5);
-  const spots: [T.Vector3, number][] = [
-    [new T.Vector3(r.x - 0.05, mid.y + 0.05, mid.z - 0.2), 0.017],
-    [new T.Vector3(l.x + 0.06, mid.y + 0.12, mid.z - 0.22), 0.014],
-    [new T.Vector3(r.x + 0.02, mid.y + 0.3, mid.z - 0.24), 0.02],
+  const hand = measureHand(scene);
+  if (!hand) return;
+  // The palm's frame, in the forearm's: up off the palm, along the fingers,
+  // and across the hand.
+  const up = PALM.clone();
+  const along = hand.axis.clone().addScaledVector(up, -hand.axis.dot(up)).normalize();
+  const across = new T.Vector3().crossVectors(up, along);
+  const base = hand.centre.clone().addScaledVector(up, 0.045);
+  // height over the palm, across, along, radius
+  const spots: [number, number, number, number][] = [
+    [0, 0.016, 0.006, 0.0125],
+    [0.022, -0.03, 0.014, 0.0095],
+    [0.042, 0.01, -0.022, 0.011],
   ];
   const core = white ? 0xfff2c8 : 0xc9b8ff,
     glow = white ? 0xffd27a : 0x8a6cff;
-  spots.forEach(([at, radius], k) => {
-    const phase = k * 2.1 + 0.7;
-    const coreMat = new T.MeshBasicMaterial({ color: core, toneMapped: false });
-    drifting(coreMat, phase);
-    const orb = new T.Mesh(new T.SphereGeometry(radius, 16, 12), coreMat);
-    const parts: T.Mesh[] = [orb];
+  for (const [height, x, z, radius] of spots) {
+    const at = base.clone().addScaledVector(up, height).addScaledVector(across, x).addScaledVector(along, z);
+    // Keep the core clear of the curled fingers.
+    for (let pass = 0; pass < 6; pass++) {
+      const near = hand.points.reduce((a, q) => (q.distanceToSquared(at) < a.distanceToSquared(at) ? q : a));
+      const gap = near.distanceTo(at) - (radius + 0.012);
+      if (gap >= 0) break;
+      at.addScaledVector(at.clone().sub(near).normalize(), -gap);
+    }
+    const parts: T.Mesh[] = [new T.Mesh(new T.SphereGeometry(radius, 16, 12), new T.MeshBasicMaterial({ color: core, toneMapped: false }))];
     // A graded glow: nested additive shells, brighter close in, so it fades
     // out instead of reading as a flat disc.
     for (const [scale, opacity] of [[1.45, 0.3], [2.1, 0.12], [3, 0.05]] as const) {
@@ -49,17 +53,22 @@ export function kingOrbs(scene: T.Object3D, white: boolean) {
         depthWrite: false,
         toneMapped: false,
       });
-      drifting(haloMat, phase);
       parts.push(new T.Mesh(new T.SphereGeometry(radius * scale, 16, 12), haloMat));
     }
-    for (const m of parts) {
+    parts.forEach((m, k) => {
       m.position.copy(at);
+      m.renderOrder = 2 + k;
       m.castShadow = false;
       m.receiveShadow = false;
+      m.userData.noShadow = true;
       m.raycast = () => {};
       m.name = "KingOrb";
       m.userData.orb = true;
-      torso.add(m);
-    }
-  });
+      const material = m.material as T.Material;
+      material.userData.portrait = true;
+      material.userData.ownGlow = true;
+      hand.bone.add(m);
+    });
+  }
+  scene.updateMatrixWorld(true);
 }

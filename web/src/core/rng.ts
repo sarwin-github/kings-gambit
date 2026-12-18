@@ -93,6 +93,18 @@ export class RandomStream {
   pick<T>(items: readonly T[]): T {
     return items[this.int(0, items.length)];
   }
+
+  /** The stream's position, for a dry run that must leave no trace. */
+  save(): [number, number, number, number] {
+    return [this.s0, this.s1, this.s2, this.s3];
+  }
+
+  restore([s0, s1, s2, s3]: [number, number, number, number]): void {
+    this.s0 = s0;
+    this.s1 = s1;
+    this.s2 = s2;
+    this.s3 = s3;
+  }
 }
 
 /** Root generator; hand out one fork per system. */
@@ -109,6 +121,19 @@ export class Rng {
       this.streams.set(name, stream);
     }
     return stream;
+  }
+
+  /**
+   * Marks where every stream stands; calling the result puts them all back,
+   * and rewinds any stream first forked since to its seed.
+   */
+  snapshot(): () => void {
+    const saved = new Map([...this.streams.values()].map((stream) => [stream, stream.save()] as const));
+    return () => {
+      for (const stream of this.streams.values()) {
+        stream.restore(saved.get(stream) ?? new RandomStream(stream.seed).save());
+      }
+    };
   }
 
   /** Rewinds every stream - used when a review capture restages a position. */

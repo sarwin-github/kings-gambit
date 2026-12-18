@@ -1,7 +1,8 @@
 import * as T from "three";
+import { cachedStep } from "../figureCache";
 import type { PieceKind } from "../../core/types";
 import {
-  BOARD_SENTINEL, PAINT_SENTINEL, plateSurfaces, templarAtlas, templarU, templarUV, woolNormal,
+  BOARD_SENTINEL, CAPE_TILE, DENSITY, PAINT_SENTINEL, capeWool, plateSurfaces, templarAtlas, templarU, templarUV, woolNormal,
   type TemplarAtlas,
 } from "./templarSurfaces";
 
@@ -38,6 +39,17 @@ export function gradeTemplars(scene: T.Object3D, rank: PieceKind, white: boolean
     if ((o as T.Mesh).isMesh) meshes.push(o as T.Mesh);
   });
   let bodyAtlas: Atlas | null = null;
+  // The rook's and pawn's mantles (anatomy/knightCape) leave the body for
+  // their own heavy-wool mesh before the body is graded.
+  if (rank === "r" || rank === "p" || rank === "n")
+    for (const mesh of meshes)
+      if (mesh.name === "Livery" && (mesh as T.SkinnedMesh).isSkinnedMesh) {
+        const cape = splitCape(mesh as T.SkinnedMesh);
+        if (cape) {
+          capeCloth(cape.geometry, cape.material as T.MeshStandardMaterial, white);
+          mud(cape.geometry, true);
+        }
+      }
   // The body first: loose kit borrows its atlas.
   meshes.sort((a, b) => Number(b.name === "Livery") - Number(a.name === "Livery"));
   for (const mesh of meshes) {
@@ -45,7 +57,9 @@ export function gradeTemplars(scene: T.Object3D, rank: PieceKind, white: boolean
     if (Array.isArray(mat) || !mat?.isMeshStandardMaterial) continue;
     const g = mesh.geometry;
     if (mesh.name === "Livery" || mesh.name === "Skirt") {
-      gradeLivery(g, white, queen);
+      // gradeLivery only writes vertex colours and UVs: on the board it
+      // replays from the persistent figure cache (figureCache.ts).
+      cachedStep(mesh, "livery", () => gradeLivery(g, white, queen));
       bodyAtlas = gradedAtlas(mat, coif);
       useAtlas(mat, bodyAtlas);
       // One response for the whole order: the archer and lancer had their
@@ -55,7 +69,7 @@ export function gradeTemplars(scene: T.Object3D, rank: PieceKind, white: boolean
       mat.envMapIntensity = 0.85;
       mat.needsUpdate = true;
     } else if (mesh.name === "WarSpear" || mesh.name.endsWith("Quiver")) {
-      gradeLivery(g, white, false, true);
+      cachedStep(mesh, "livery", () => gradeLivery(g, white, false, true));
       // Classify its parts onto the graded atlas: ash haft, iron head, brass.
       if (g.getAttribute("uv")) {
         useAtlas(mat, bodyAtlas);
@@ -68,7 +82,7 @@ export function gradeTemplars(scene: T.Object3D, rank: PieceKind, white: boolean
       // The scanned leg and hip harness: painted texture, one finish.
       tint(g, white ? [0.86, 0.84, 0.8] : [0.9, 0.88, 0.85]);
       mud(g, false);
-      const surfaces = plateSurfaces();
+      const surfaces = plateSurfaces(g);
       if (surfaces) {
         // Graded scan (anatomy/templarSurfaces): true metal on the steel,
         // dielectric leather, varied roughness and real relief.
@@ -77,6 +91,11 @@ export function gradeTemplars(scene: T.Object3D, rank: PieceKind, white: boolean
         mat.metalnessMap = surfaces.surface;
         mat.normalMap = surfaces.normal;
         mat.normalScale.set(1, 1);
+        // Tangents from the scan's own UVs (core computeTangents: index,
+        // position, normal, uv), so the relief keeps its frame on faces
+        // where screen-space derivatives of a small, skinned island wobble.
+        if (g.index && g.getAttribute("uv") && g.getAttribute("normal") && !g.getAttribute("tangent"))
+          g.computeTangents();
         mat.roughness = 1;
         mat.metalness = 1;
         mat.needsUpdate = true;
@@ -85,6 +104,10 @@ export function gradeTemplars(scene: T.Object3D, rank: PieceKind, white: boolean
         mat.metalness = 0.62;
       }
       mat.envMapIntensity = 0.8;
+    } else if (mesh.name === "plate-cape" && rank !== "k") {
+      // Heavy undyed wool (the king's dyed cape keeps the scan below).
+      capeCloth(g, mat, white);
+      mud(g, true);
     } else if (mesh.name === "plate-cape") {
       // Undyed wool: warm, a little grey, grimed toward the hem.
       wool(g, white);
@@ -97,10 +120,12 @@ export function gradeTemplars(scene: T.Object3D, rank: PieceKind, white: boolean
     } else if (mesh.name === "Regalia" || mesh.name === "RegaliaHip") {
       // Hand-worked gold on the atlas's metal, the scabbard's leather and the
       // enamelled crosses matte: one material, so give it the atlas.
-      const pos = g.getAttribute("position");
-      if (!g.getAttribute("uv"))
-        g.setAttribute("uv", new T.BufferAttribute(Float32Array.from({ length: 2 * pos.count }, (_, k) => (k % 2 ? 2.35 * pos.getY(k >> 1) : 0.5)), 2));
-      gradeLivery(g, white, false, true, true);
+      cachedStep(mesh, "livery", () => {
+        const pos = g.getAttribute("position");
+        if (!g.getAttribute("uv"))
+          g.setAttribute("uv", new T.BufferAttribute(Float32Array.from({ length: 2 * pos.count }, (_, k) => (k % 2 ? 2.35 * pos.getY(k >> 1) : 0.5)), 2));
+        gradeLivery(g, white, false, true, true);
+      });
       useAtlas(mat, bodyAtlas);
       mat.roughness = 1;
       mat.metalness = 1;
@@ -200,6 +225,209 @@ function mud(g: T.BufferGeometry, cloth: boolean) {
   c.needsUpdate = true;
 }
 
+// ---------------------------------------------------------------------------
+// The order's capes: heavy wool, worn and dirty (templarSurfaces capeWool).
+
+/**
+ * Move the mantle (knightCape: its outer sheet and lining, the only large
+ * parts hanging behind the body) out of the skinned body into a mesh of its
+ * own on the same skeleton, so it can take the wool's own maps. The cords
+ * and the cross stay on the body.
+ */
+function splitCape(body: T.SkinnedMesh): T.SkinnedMesh | null {
+  const g = body.geometry, p = g.getAttribute("position"), index = g.index;
+  if (!index || !body.parent) return null;
+  const part = components(g);
+  const stats = new Map<number, { n: number; lo: number; hi: number; z: number }>();
+  for (let i = 0; i < p.count; i++) {
+    const s = stats.get(part[i]) ?? { n: 0, lo: Infinity, hi: -Infinity, z: 0 };
+    s.n++;
+    s.lo = Math.min(s.lo, p.getY(i));
+    s.hi = Math.max(s.hi, p.getY(i));
+    s.z += p.getZ(i);
+    stats.set(part[i], s);
+  }
+  const cape = new Set<number>();
+  for (const [id, s] of stats) if (s.n > 2000 && s.hi - s.lo > 0.5 && s.z / s.n < -0.12) cape.add(id);
+  if (!cape.size) return null;
+  const keep: number[] = [], moved: number[] = [];
+  for (let t = 0; t < index.count; t += 3) {
+    const a = index.getX(t), b = index.getX(t + 1), c = index.getX(t + 2);
+    (cape.has(part[a]) ? moved : keep).push(a, b, c);
+  }
+  const remap = new Map<number, number>(), used: number[] = [];
+  for (const v of moved) if (!remap.has(v)) (remap.set(v, used.length), used.push(v));
+  const out = new T.BufferGeometry();
+  for (const [name, attr] of Object.entries(g.attributes)) {
+    const size = attr.itemSize;
+    const Arr = attr.array.constructor as new (n: number) => Float32Array | Uint16Array;
+    const data = new Arr(used.length * size);
+    used.forEach((v, k) => {
+      for (let c = 0; c < size; c++) data[k * size + c] = attr.getComponent(v, c);
+    });
+    out.setAttribute(name, new T.BufferAttribute(data, size, attr.normalized));
+  }
+  out.setIndex(moved.map((v) => remap.get(v)!));
+  g.setIndex(keep);
+  const mat = new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide });
+  // Graded here, final: pieces.ts applyFactionLook leaves it alone.
+  mat.userData.portrait = true;
+  const mesh = new T.SkinnedMesh(out, mat);
+  mesh.name = "Livery-cape";
+  mesh.castShadow = body.castShadow;
+  mesh.receiveShadow = body.receiveShadow;
+  mesh.frustumCulled = body.frustumCulled;
+  body.parent.add(mesh);
+  mesh.bind(body.skeleton, body.bindMatrix);
+  return mesh;
+}
+
+/**
+ * Re-surface a cape as heavy wool: UVs wrapped round the body at one
+ * capeWool tile per CAPE_TILE, and vertex colours graded from the side's
+ * undyed off-white or sooty black. The incoming brightness (baked fold
+ * light and occlusion) is kept as shading. On top of it: uneven dye, fold
+ * hollows shaded and crests lifted, grime and road dirt climbing from the
+ * hem (deepest in the hollows), and worn, frayed edges, grubby on the white
+ * wool and sun-faded on the black.
+ */
+function capeCloth(g: T.BufferGeometry, mat: T.MeshStandardMaterial, white: boolean) {
+  const p = g.getAttribute("position"), c = g.getAttribute("color"), nrm = g.getAttribute("normal");
+  if (!c || !nrm || !g.index) return;
+  const n = p.count;
+  // Weld coincident vertices (seams) so edges and curvature read across them.
+  const weld = new Int32Array(n), ids = new Map<string, number>();
+  let m = 0;
+  for (let i = 0; i < n; i++) {
+    const key = `${Math.round(p.getX(i) * 5000)},${Math.round(p.getY(i) * 5000)},${Math.round(p.getZ(i) * 5000)}`;
+    let id = ids.get(key);
+    if (id === undefined) ids.set(key, (id = m++));
+    weld[i] = id;
+  }
+  const P = new Float32Array(3 * m), N = new Float32Array(3 * m);
+  for (let i = 0; i < n; i++) {
+    const k = 3 * weld[i];
+    P[k] = p.getX(i); P[k + 1] = p.getY(i); P[k + 2] = p.getZ(i);
+    N[k] += nrm.getX(i); N[k + 1] += nrm.getY(i); N[k + 2] += nrm.getZ(i);
+  }
+  for (let k = 0; k < m; k++) {
+    const l = Math.hypot(N[3 * k], N[3 * k + 1], N[3 * k + 2]) || 1;
+    N[3 * k] /= l; N[3 * k + 1] /= l; N[3 * k + 2] /= l;
+  }
+  // Unique edges, and how many triangles share each: one means a free edge.
+  const index = g.index, count = new Map<number, number>();
+  for (let t = 0; t + 2 < index.count; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const a = weld[index.getX(t + e)], b = weld[index.getX(t + ((e + 1) % 3))];
+      if (a === b) continue;
+      const key = Math.min(a, b) * m + Math.max(a, b);
+      count.set(key, (count.get(key) ?? 0) + 1);
+    }
+  const ea: number[] = [], eb: number[] = [], len: number[] = [];
+  const dist = new Float32Array(m).fill(1);
+  for (const [key, k] of count) {
+    const a = Math.floor(key / m), b = key % m;
+    ea.push(a); eb.push(b);
+    len.push(Math.hypot(P[3 * a] - P[3 * b], P[3 * a + 1] - P[3 * b + 1], P[3 * a + 2] - P[3 * b + 2]) || 1e-5);
+    if (k === 1) dist[a] = dist[b] = 0;
+  }
+  // Distance in from the nearest free edge, along the cloth (to 6 cm).
+  for (let sweep = 0, changed = true; changed && sweep < 60; sweep++) {
+    changed = false;
+    for (let e = 0; e < ea.length; e++) {
+      const a = ea[e], b = eb[e], d = len[e];
+      if (dist[a] + d < dist[b] && dist[a] < 0.06) (dist[b] = dist[a] + d), (changed = true);
+      else if (dist[b] + d < dist[a] && dist[b] < 0.06) (dist[a] = dist[b] + d), (changed = true);
+    }
+  }
+  // Mean curvature from how the normals spread along each edge.
+  const curv = new Float32Array(m), deg = new Float32Array(m);
+  for (let e = 0; e < ea.length; e++) {
+    const a = 3 * ea[e], b = 3 * eb[e];
+    const k = ((N[b] - N[a]) * (P[b] - P[a]) + (N[b + 1] - N[a + 1]) * (P[b + 1] - P[a + 1]) + (N[b + 2] - N[a + 2]) * (P[b + 2] - P[a + 2])) / (len[e] * len[e]);
+    curv[ea[e]] += k; curv[eb[e]] += k;
+    deg[ea[e]]++; deg[eb[e]]++;
+  }
+  // Each part's normals may face in or out (a lining faces in): orient its
+  // curvature so a crest is positive seen from outside.
+  const part = components(g), facing = new Map<number, number>();
+  for (let i = 0; i < n; i++) {
+    const k = 3 * weld[i];
+    facing.set(part[i], (facing.get(part[i]) ?? 0) + N[k] * P[k] + N[k + 2] * (P[k + 2] - 0.02));
+  }
+  // Brightness reference: the median of the largest part (the outer sheet).
+  const sizes = new Map<number, number>();
+  for (let i = 0; i < n; i++) sizes.set(part[i], (sizes.get(part[i]) ?? 0) + 1);
+  let main = part[0];
+  for (const [id, s] of sizes) if (s > (sizes.get(main) ?? 0)) main = id;
+  const lums: number[] = [];
+  let ymin = Infinity, ymax = -Infinity;
+  for (let i = 0; i < n; i++) {
+    ymin = Math.min(ymin, p.getY(i));
+    ymax = Math.max(ymax, p.getY(i));
+    if (part[i] === main) lums.push(LUM(c.getX(i), c.getY(i), c.getZ(i)));
+  }
+  lums.sort((a, b) => a - b);
+  const ref = Math.max(1e-4, lums[lums.length >> 1] ?? 1);
+  const base: RGB = white ? [0.3, 0.272, 0.218] : [0.019, 0.018, 0.02];
+  const uv = new Float32Array(2 * n);
+  for (let i = 0; i < n; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i), id = weld[i];
+    const shade = Math.min(1.25, Math.max(0.4, LUM(c.getX(i), c.getY(i), c.getZ(i)) / ref));
+    // Uneven dye and fulling: broad, soft patches a little warmer or
+    // greyer. (A fine field of vertical streaks here read as brushed fur.)
+    const dye = fbm(6 * x + 1.3, 3.5 * y, 6 * z), cloud = fbm(2.2 * x + 7, 1.6 * y, 2.2 * z);
+    const tone = (0.76 + 0.44 * dye) * (0.92 + 0.16 * cloud);
+    let r = base[0] * tone * (1 + 0.04 * (dye - 0.5));
+    let gg = base[1] * tone;
+    let b = base[2] * tone * (1 - 0.07 * (dye - 0.5));
+    const k = deg[id] ? (curv[id] / deg[id]) * Math.sign(facing.get(part[i]) || 1) : 0;
+    const hollow = smooth(-k, 2, 30), crest = smooth(k, 2, 30);
+    // Dirt from the hem up, ragged, deepest in the hollows of the folds.
+    const h = y - ymin + 0.06 * (noise(23 * x, 5 * y, 23 * z) - 0.5);
+    const dirt = Math.min(1, (1 - smooth(h, 0.01, 0.42)) ** 1.25 * (0.55 + 0.45 * fbm(11 * x, 6 * y + 2, 11 * z)) * (1 + 0.6 * hollow));
+    // Worn, frayed edges: a ragged band along every free edge, threads
+    // pulled loose along the hem.
+    const ragged = 0.01 + 0.016 * noise(90 * x, 40 * y, 90 * z);
+    const wear = 1 - smooth(dist[id], 0, ragged);
+    const threads = h < 0.04 ? wear * (0.5 + 0.5 * Math.sin(420 * (x - 0.6 * z) + 6 * noise(60 * x, 3 * y, 60 * z))) : 0;
+    if (white) {
+      r *= 1 - 0.42 * dirt - 0.2 * wear - 0.12 * threads;
+      gg *= 1 - 0.5 * dirt - 0.24 * wear - 0.14 * threads;
+      b *= 1 - 0.62 * dirt - 0.3 * wear - 0.16 * threads;
+    } else {
+      const dust = 0.45 * dirt, fade = 0.55 * wear + 0.25 * threads;
+      r += (0.034 - r) * dust + (0.042 - r) * fade;
+      gg += (0.03 - gg) * dust + (0.038 - gg) * fade;
+      b += (0.024 - b) * dust + (0.032 - b) * fade;
+    }
+    // Soft occlusion under the collar and pauldrons, plus a broad shadow
+    // beside the narrow curvature crease so folds read at board scale.
+    const drop = (ymax - y) / Math.max(0.001, ymax - ymin);
+    const shoulder = (1 - smooth(drop, 0.02, 0.27)) * (0.15 + 0.17 * smooth(Math.abs(x), 0.08, 0.2));
+    const valley = smooth(-k, 0.6, 11);
+    const fold = shade * (1 - shoulder) * (1 - 0.21 * hollow - 0.18 * valley + 0.075 * crest);
+    c.setXYZ(i, r * fold, gg * fold, b * fold);
+    // Wrapped round the body: arc length at the cape's radius, and height.
+    uv[2 * i] = (Math.atan2(x, -(z - 0.02)) * 0.2) / CAPE_TILE;
+    uv[2 * i + 1] = y / CAPE_TILE;
+  }
+  c.needsUpdate = true;
+  g.setAttribute("uv", new T.BufferAttribute(uv, 2));
+  const wool = capeWool();
+  mat.map = wool.map;
+  mat.roughnessMap = wool.surface;
+  mat.metalnessMap = null;
+  mat.normalMap = wool.normal;
+  mat.normalScale.set(0.84, 0.84);
+  mat.bumpMap = null;
+  mat.color.setHex(0xffffff);
+  mat.roughness = 1;
+  mat.metalness = 0;
+  mat.envMapIntensity = 0.45;
+  mat.needsUpdate = true;
+}
+
 function cloth(white: boolean, x: number, y: number, z: number): RGB {
   // Mud and road dust climb the lowest hand's breadth of the cloth.
   const hem = 1 - smooth(y, 0.06, 0.4);
@@ -295,6 +523,30 @@ function gradeLivery(g: T.BufferGeometry, white: boolean, queen: boolean, props 
       if (kind === STEEL) steel.push(LUM(c.getX(i), c.getY(i), c.getZ(i)));
       // Settle stragglers onto the part's layer before any relayering.
       if (uv && !props && kind !== OTHER) uv.setX(i, relayer(uv.getX(i), layer));
+    }
+  }
+  // The occlusion bake's voxel rays graze smooth steel (a great helm's
+  // crown, a breastplate) and leave every other vertex a shade lighter or
+  // darker: dense rings read as radial streaks. Two gentle passes along the
+  // steel's own edges even that out; worn edges stay, a few vertices wide.
+  if (g.index) {
+    const index = g.index, sum = new Float32Array(3 * n), cnt = new Float32Array(n);
+    for (let pass = 0; pass < 2; pass++) {
+      sum.fill(0);
+      cnt.fill(0);
+      for (let t = 0; t + 2 < index.count; t += 3)
+        for (let e = 0; e < 3; e++) {
+          const a = index.getX(t + e), b = index.getX(t + ((e + 1) % 3));
+          if (kinds[a] !== STEEL || kinds[b] !== STEEL) continue;
+          sum[3 * a] += c.getX(b); sum[3 * a + 1] += c.getY(b); sum[3 * a + 2] += c.getZ(b); cnt[a]++;
+          sum[3 * b] += c.getX(a); sum[3 * b + 1] += c.getY(a); sum[3 * b + 2] += c.getZ(a); cnt[b]++;
+        }
+      for (let i = 0; i < n; i++)
+        if (cnt[i])
+          c.setXYZ(i,
+            0.5 * c.getX(i) + (0.5 * sum[3 * i]) / cnt[i],
+            0.5 * c.getY(i) + (0.5 * sum[3 * i + 1]) / cnt[i],
+            0.5 * c.getZ(i) + (0.5 * sum[3 * i + 2]) / cnt[i]);
     }
   }
   steel.sort((a, b) => a - b);
@@ -428,6 +680,18 @@ function gradeLivery(g: T.BufferGeometry, white: boolean, queen: boolean, props 
   }
   const nrm = g.getAttribute("normal");
   const across = new Float32Array(n), up = new Float32Array(n);
+  // A tall steel part's level top (a great helm's crown) is mapped from
+  // above: by height alone it saw one texel row smeared across it, which
+  // read as pale streaks converging on its centre. By position, not by the
+  // normals (see below), so the change is continuous over the part.
+  const top = new Map<number, [number, number]>();
+  for (let i = 0; i < n; i++)
+    if (kinds[i] === STEEL) {
+      const e = top.get(part[i]) ?? [Infinity, -Infinity];
+      e[0] = Math.min(e[0], p.getY(i));
+      e[1] = Math.max(e[1], p.getY(i));
+      top.set(part[i], e);
+    }
   for (let i = 0; i < n; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
     // Front and back faces map x across, side faces z (blended by facing,
@@ -435,12 +699,17 @@ function gradeLivery(g: T.BufferGeometry, white: boolean, queen: boolean, props 
     // are not one texel row. v never depends on the normals: on low-poly
     // parts with smoothed normals a facing blend in v stretches whole
     // triangles into streaks.
-    const nx = nrm ? nrm.getX(i) : 0, nz = nrm ? nrm.getZ(i) : 1;
+    const nx = nrm ? nrm.getX(i) : 0, ny = nrm ? nrm.getY(i) : 0, nz = nrm ? nrm.getZ(i) : 1;
     // Sharpened, so the band where the two projections mix (and the
-    // texture shears) is as narrow as the mesh allows.
-    const wx = nx ** 4, wz = nz ** 4;
-    across[i] = wx + wz > 1e-3 ? (x * wz + z * Math.sign(nx) * wx) / (wx + wz) : x;
-    up[i] = y + 0.2 * z;
+    // texture shears) is as narrow as the mesh allows. Faces turned up or
+    // down weigh in for x as seen from above: without that, on a level top
+    // the two tiny side weights decided between x and +-z, and the texture
+    // and its relief broke into crinkles (helm crowns, shoulders).
+    const wx = nx ** 4, wz = nz ** 4, wy = ny ** 4;
+    across[i] = (x * (wz + wy) + z * Math.sign(nx) * wx) / (wx + wz + wy || 1);
+    const range = kinds[i] === STEEL ? top.get(part[i]) : undefined;
+    const crown = range && range[1] - range[0] > 0.12 ? smooth(y, range[1] - 0.03, range[1] - 0.004) : 0;
+    up[i] = y + (0.2 + 0.8 * crown) * z;
   }
   const centre = new Map<number, [number, number]>();
   for (let i = 0; i < n; i++) {
@@ -468,6 +737,13 @@ function gradeLivery(g: T.BufferGeometry, white: boolean, queen: boolean, props 
       else if (kind === WOOD) uv.setX(i, templarU("wood", 0.5 + 9 * o));
       else if (kind === STEEL || kind === BRASS) uv.setX(i, templarU("steel", 0.5 + 4.5 * o));
       else uv.setX(i, templarU("leather", 0.5 + 4.5 * o));
+    } else if (kind === CLOTH && skinTone(c.getX(i), c.getY(i), c.getZ(i))) {
+      // Bare skin (the queen's shoulders, chest and arms) has no weave: at
+      // full density the cloth's normal map drew ribs across it. A patch a
+      // twentieth the size reads smooth; her finishing pass (queenFinish)
+      // gives it pores and creases instead.
+      const [cs, cn] = centre.get(part[i])!;
+      uv.setXY(i, templarU("cloth", 0.5 + (0.05 * (across[i] - cs / cn) * DENSITY) / (2 * 256)), (0.05 * up[i] * DENSITY) / 256);
     } else {
       // The old four layers (finishPlate): 0 plate, 1 cloth, 2 mail, 3 leather.
       const layer = props ? (kind === STEEL || kind === BRASS ? 0 : 3) : Math.min(3, Math.max(0, Math.floor(uv.getX(i) * 4)));
@@ -576,4 +852,9 @@ function gradedAtlas(mat: T.MeshStandardMaterial, coif: boolean): Atlas | null {
   // Only figures built on the shared atlas (finishPlate's UV layout).
   if (!(mat.map instanceof T.DataTexture)) return null;
   return templarAtlas(coif);
+}
+
+/** The Templar queen's bare skin (LADY_SKIN after grading), by its hue. */
+function skinTone(r: number, g: number, b: number) {
+  return !(r > 3.2 * g && r > 6 * b) && r > 1.75 * g && r < 3.05 * g && r > 2.2 * b && r > 0.04;
 }

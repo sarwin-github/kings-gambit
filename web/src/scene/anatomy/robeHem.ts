@@ -39,7 +39,7 @@ const linear = (hex: number): [number, number, number] => {
   return [c.r, c.g, c.b];
 };
 
-export function floorLengthRobe(scene: T.Object3D, white: boolean) {
+export function floorLengthRobe(scene: T.Object3D, white: boolean, drapedBack = false) {
   const robe = scene.getObjectByName("robes") as T.SkinnedMesh | undefined;
   if (!robe?.isSkinnedMesh) return;
   const geo = robe.geometry;
@@ -383,6 +383,8 @@ export function floorLengthRobe(scene: T.Object3D, white: boolean) {
       const u = sectorOf(a), s = Math.floor(u) % N, t = u - Math.floor(u);
       return belt[s] + (belt[(s + 1) % N] - belt[s]) * t;
     };
+    // Leave the back drape free and run the cord under it around the hips.
+    const covered = (a: number) => drapedBack ? smooth(-Math.cos(a), -0.12, 0.32) : 0;
     // Gather the cloth under the belt: everything standing outside the belt
     // line is drawn in to just under it, easing off above and below.
     for (let i = 0; i < n; i++) {
@@ -393,7 +395,7 @@ export function floorLengthRobe(scene: T.Object3D, white: boolean) {
       const a = angle(x, z), r = Math.hypot(x - cx, z - cz);
       const limit = beltAt(a) - 0.002;
       if (r <= limit) continue;
-      const k = 1 - smooth(dy, 0.005, 0.05);
+      const k = (1 - covered(a)) * (1 - smooth(dy, 0.005, 0.05));
       const r2 = r + (limit - r) * k;
       pos.setX(i, cx + Math.sin(a) * r2);
       pos.setZ(i, cz + Math.cos(a) * r2);
@@ -405,7 +407,7 @@ export function floorLengthRobe(scene: T.Object3D, white: boolean) {
     const M = 96;
     for (let k = 0; k < M; k++) {
       const a = (k / M) * 2 * Math.PI;
-      const r = beltAt(a) + cordR * 0.8;
+      const r = beltAt(a) + cordR * 0.8 - 0.045 * covered(a);
       ring.push(new T.Vector3(cx + Math.sin(a) * r, waist + 0.0015 * Math.sin(3 * a), cz + Math.cos(a) * r));
     }
     const cordColor = linear(white ? 0x6e4b2c : 0x8c6c45);

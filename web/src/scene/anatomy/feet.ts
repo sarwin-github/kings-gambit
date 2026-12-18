@@ -1,4 +1,5 @@
 import * as T from "three";
+import type { PieceKind } from "../../core/types";
 import { clip, ellipsoid, mesh, roundBox, roundCone, type Prim, type V3 } from "./sdf";
 
 /**
@@ -7,6 +8,9 @@ import { clip, ellipsoid, mesh, roundBox, roundCone, type Prim, type V3 } from "
  * enough, and `side` only toes it out and swaps the big toe.
  */
 export type FootStyle = "claw" | "mech" | "sabaton";
+export const monsterPawLength = (rank: PieceKind) => rank === "r" ? 0.178 : rank === "b" ? 0.148 : 0.162;
+export const ankleHeight = (length: number) => 0.072 * (length / 0.14);
+
 export interface FootPart {
   geometry: T.BufferGeometry;
   role: "skin" | "talon" | "pad" | "plate" | "joint" | "trim" | "leather";
@@ -117,5 +121,5 @@ export function buildFoot(style: FootStyle, side: 1 | -1, length = 0.14): Foot {
     put("leather", "leather", f.leather, 0.002 * s);
     put("plates", "plate", f.plates);
   }
-  return { parts, ankle: new T.Vector3(0, 0.072 * s, -0.01 * s) };
+  return { parts, ankle: new T.Vector3(0, ankleHeight(length), -0.01 * s) };
 }

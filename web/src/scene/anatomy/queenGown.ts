@@ -21,7 +21,7 @@ import { rope, tasselAt } from "./robeHem";
  * - one lofted sheet of horizontal sections, from a jewel neckline hugging
  *   the base of her neck to a hem that pools a little on the floor, folds
  *   deepening down the skirt; corset, chemise and skirt are its regions;
- * - raised overlays: the corset (fish-scale panels, gilt rims), an
+ * - raised overlays: the corset (shaped panels, gilt rims), an
  *   embroidered band down the front of the skirt and round the hem;
  * - the cloak: an offset of the body over the shoulders, clearing the
  *   sleeves, then hanging free behind, widening to a ragged hem at the ankle;
@@ -46,6 +46,29 @@ const lin = (hex: number): RGB => {
   return [c.r, c.g, c.b];
 };
 const mix = (a: RGB, b: RGB, t: number): RGB => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+// Follow the direction of the combed locks. Mipmaps soften the fine
+// strands at board distance. Both queens share this linear texture.
+let strands: T.DataTexture | undefined;
+function hairTexture() {
+  if (strands) return strands;
+  const w = 512, h = 128, data = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    const t = y / h;
+    for (let x = 0; x < w; x++) {
+      const u = x + 2 * Math.sin(t * 13 + x * 0.043) + 0.8 * Math.sin(t * 24 + x * 0.1);
+      const tone = 166 + 35 * Math.sin(u * 1.45) + 24 * Math.sin(u * 2.68 + t * 4)
+        + 29 * Math.sin(u * 0.53 + t * 6);
+      data.set([tone, tone, tone, 255], 4 * (y * w + x));
+    }
+  }
+  strands = new T.DataTexture(data, w, h);
+  strands.generateMipmaps = true;
+  strands.minFilter = T.LinearMipmapLinearFilter;
+  strands.magFilter = T.LinearFilter;
+  strands.needsUpdate = true;
+  return Object.assign(strands, { __shared: true });
+}
+
 const frac = (x: number) => x - Math.floor(x);
 
 /** Monotone cubic through (xs ascending, ys): no overshoot between knots. */
@@ -76,6 +99,11 @@ export function queenGown(scene: T.Object3D, white: boolean) {
   const face = scene.getObjectByName("Portrait-lady") as T.Mesh | undefined;
   const tag = robe?.geometry.userData.wizard as { part: Uint8Array } | undefined;
   if (!robe?.isSkinnedMesh || !face || !tag) return;
+  // Her head, crown and hair flowers (children of the portrait) a size up,
+  // about the base of the neck, which stays seated in the collar: the scan
+  // head made her nearly nine heads tall on her athletic frame; this makes
+  // her about seven and a half, shoulders about two head-widths.
+  face.scale.multiplyScalar(1.14);
   scene.updateMatrixWorld(true);
   const skeleton = robe.skeleton, bones = skeleton.bones;
   const boneIndex = (name: string) => bones.findIndex((b) => b.name === name);
@@ -83,17 +111,23 @@ export function queenGown(scene: T.Object3D, white: boolean) {
   const at = (name: string) => new T.Vector3().setFromMatrixPosition(bones[boneIndex(name)].matrixWorld).applyMatrix4(toRoot);
   const yS = (at("ArmL").y + at("ArmR").y) / 2;
   const yHip = (at("BootL").y + at("BootR").y) / 2;
-  // The natural waist: a third of the way from the hip joints to the shoulders.
-  const yW = yHip + 0.34 * (yS - yHip);
+  // The natural waist, two-fifths of the way from the hip joints to the
+  // shoulders (about 0.61 of her height): a short-waisted, long-legged line.
+  const yW = yHip + 0.42 * (yS - yHip);
   const L = yS - yW;
 
   // -- The neck, from the portrait (face-local, measured on the lady scan:
   // the front of the throat at z 0.046 where it meets the chest, the sides
   // at x +-0.066, the nape under her hair).
+  // Seat the portrait lower, keeping the gown's neckline at its original
+  // height. Hair is fitted below using the lowered scalp coordinates.
+  const seat = 0.018;
+  face.position.y -= seat;
+  face.updateMatrixWorld(true);
   const faceToRoot = new T.Matrix4().copy(face.matrixWorld).premultiply(toRoot);
   const fromFace = (x: number, y: number, z: number) => new T.Vector3(x, y, z).applyMatrix4(faceToRoot);
   const base = fromFace(0, 0.006, -0.004);
-  const top = base.y;
+  const top = base.y + seat;
   const neckX = Math.abs(fromFace(0.066, 0.006, -0.004).x - base.x) + 0.003;
   const neckF = fromFace(0, 0.006, 0.05).z + 0.003;
   const neckB = fromFace(0, 0.006, -0.06).z;
@@ -105,22 +139,22 @@ export function queenGown(scene: T.Object3D, white: boolean) {
   const knots: [number, number, number, number][] = [
     [top, neckX, neckF, neckB],
     [top - 0.009, neckX + 0.026, neckF + 0.009, neckB - 0.012],
-    [yW + 1.04 * L, 0.128, 0.078, -0.072],
-    [yW + 0.98 * L, 0.158, 0.082, -0.08],
+    [yW + 1.04 * L, 0.11, 0.078, -0.072],
+    [yW + 0.98 * L, 0.148, 0.082, -0.08],
     [yW + 0.9 * L, 0.168, 0.084, -0.085],
     [yW + 0.8 * L, 0.162, 0.086, -0.088],
     [yW + 0.68 * L, 0.152, 0.086, -0.088],
-    [yW + 0.55 * L, 0.138, 0.084, -0.085],
-    [yW + 0.4 * L, 0.118, 0.079, -0.079],
-    [yW + 0.2 * L, 0.106, 0.075, -0.075],
-    [yW, 0.101, 0.073, -0.075],
+    [yW + 0.55 * L, 0.132, 0.083, -0.084],
+    [yW + 0.4 * L, 0.114, 0.078, -0.078],
+    [yW + 0.2 * L, 0.102, 0.074, -0.074],
+    [yW, 0.097, 0.072, -0.074],
     [0.9 * yW, 0.132, 0.084, -0.1],
     [0.8 * yW, 0.158, 0.094, -0.122],
     [0.71 * yW, 0.168, 0.1, -0.128],
     [0.58 * yW, 0.162, 0.104, -0.122],
     [0.42 * yW, 0.158, 0.108, -0.122],
-    [0.22 * yW, 0.175, 0.124, -0.138],
-    [0, 0.205, 0.15, -0.165],
+    [0.22 * yW, 0.177, 0.124, -0.145],
+    [0, 0.212, 0.15, -0.185],
   ];
   knots.sort((a, b) => a[0] - b[0]);
   const ys = knots.map((k) => k[0]);
@@ -133,10 +167,10 @@ export function queenGown(scene: T.Object3D, white: boolean) {
   const yBust = yW + 0.64 * L;
   const bust = (y: number, x: number) => {
     const dy = y - yBust;
-    const v = Math.exp(-((dy / (dy > 0 ? 0.055 : 0.034)) ** 2));
+    const v = Math.exp(-((dy / (dy > 0 ? 0.064 : 0.046)) ** 2));
     const ax = Math.abs(x);
     const lobe = ax > 0.062 ? Math.exp(-(((ax - 0.062) / 0.038) ** 2)) : 1 - 0.3 * (1 - ax / 0.062) ** 2;
-    return 0.046 * v * lobe;
+    return 0.032 * v * lobe;
   };
   // Folds grow from the hips to the hem: a few broad, deep ones with rounded
   // crests and tighter valleys, their spacing wandering.
@@ -160,8 +194,10 @@ export function queenGown(scene: T.Object3D, white: boolean) {
     let z = uz * (uz >= 0 ? Zf : -Zb);
     z += bust(y, x) * smooth(c, 0.1, 0.55);
     // A short train: the back of the skirt reaches further.
-    z -= 0.035 * fall(y) ** 3 * Math.max(0, -c);
-    const r = (folds ? fold(a, y) : 0) - inset;
+    z -= 0.045 * fall(y) ** 3 * Math.max(0, -c) ** 0.6;
+    const gather = smooth(y, yBust + 0.023, yBust + 0.07) * (1 - smooth(y, top - 0.024, top));
+    const pleat = Math.sin(24 * a + 12 * (top - y) * Math.sin(3 * a)) + 0.4 * Math.sin(41 * a);
+    const r = (folds ? fold(a, y) : 0) + 0.0023 * gather * pleat - inset;
     return new T.Vector3(x + s * r, y, z + c * r);
   };
   const outward = (y: number, a: number) => {
@@ -332,12 +368,11 @@ export function queenGown(scene: T.Object3D, white: boolean) {
     return y;
   };
   const corsetBottom = yW - 0.008;
-  const fishScale = (a: number, y: number): RGB => {
-    const v = y / 0.0085, row = Math.floor(v);
-    const u = (a / TAU) * 64 + 0.5 * (row & 1);
-    const fu = frac(u) - 0.5, fv = frac(v);
-    const rim = smooth(Math.hypot(fu, (fv - 0.62) * 1.15), 0.36, 0.5);
-    return mix(C.corset.map((c) => c * (0.82 + 0.3 * fv)) as RGB, C.scale, 0.65 * rim);
+  // Fitted panels with narrow channels at the seams.
+  const panel = (a: number, y: number) => {
+    const seam = (0.5 + 0.5 * Math.cos(12 * a)) ** 8;
+    const satin = 0.09 + 0.09 * Math.cos(12 * a + 0.9) + 0.06 * smooth(y, yW, yBust);
+    return { seam, color: mix(C.corset, C.scale, satin + 0.23 * seam) };
   };
 
   // -- The gown: one sheet from the neckline to the hem.
@@ -374,9 +409,10 @@ export function queenGown(scene: T.Object3D, white: boolean) {
   // gilt busk down the front.
   sheet(64, 168, true, (j, i) => {
     const a = (i / 168) * TAU, y0 = corsetTop(a), y = corsetBottom + ((y0 - corsetBottom) * j) / 64;
-    const p = surface(y, a).addScaledVector(outward(y, a), 0.0022);
+    const { seam, color } = panel(a, y);
+    const p = surface(y, a).addScaledVector(outward(y, a), 0.0036 - 0.0017 * seam);
     const busk = Math.abs(p.x) < 0.0045 && Math.cos(a) > 0;
-    return { p, c: busk ? C.thread : fishScale(a, y) };
+    return { p, c: busk ? C.thread : color };
   }, true); // lofted upward: flip the winding to face out
   // Its gilt edges: the sweetheart line, and the lower edge under the cord.
   tube(Array.from({ length: 192 }, (_, i) => {
@@ -442,121 +478,170 @@ export function queenGown(scene: T.Object3D, white: boolean) {
     sleeves.geometry.computeVertexNormals();
     sleeves.geometry.computeBoundingSphere();
   }
-  const envelope = new Map<string, number>();
-  const envKey = (y: number, phi: number) => `${Math.round(y / 0.012)},${Math.round(phi / 0.08)}`;
+  // Where the sleeves' heads stand behind the shoulders (in the bind pose
+  // the arms reach out and up; their forearms are not near the cloak): the
+  // depth behind her of the sleeve cloth, by height and x.
+  const sleeveBack = new Map<string, number>();
+  const sbKey = (y: number, x: number) => `${Math.round(y / 0.012)},${Math.round(x / 0.012)}`;
   if (sleeves) {
     const p = sleeves.geometry.getAttribute("position");
     for (let i = 0; i < p.count; i++) {
       const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-      const r = Math.hypot(x, z);
-      // Only the heads of the sleeves: in the bind pose the arms reach out
-      // and up, and their forearms are not under the cloak.
-      if (y < yS - 0.16 || r > 0.2) continue;
-      const k = envKey(y, Math.atan2(x, z));
-      envelope.set(k, Math.max(envelope.get(k) ?? 0, r));
+      if (y < yS - 0.16 || Math.hypot(x, z) > 0.22) continue;
+      const k = sbKey(y, x);
+      sleeveBack.set(k, Math.max(sleeveBack.get(k) ?? -1, -z));
     }
   }
-  const sleeveR = (y: number, phi: number) => {
-    let r = 0;
-    for (const dy of [-1, 0, 1]) for (const dp of [-1, 0, 1]) r = Math.max(r, envelope.get(envKey(y + dy * 0.012, phi + dp * 0.08)) ?? 0);
-    return r;
+  const sleeveDepth = (x: number, y: number) => {
+    let d = -1;
+    for (const dy of [-1, 0, 1]) for (const dx of [-1, 0, 1]) d = Math.max(d, sleeveBack.get(sbKey(y + dy * 0.012, x + dx * 0.012)) ?? -1);
+    return d;
   };
-  const cloakTop = top + 0.003, armpit = yS - 0.085;
-  const edgeAngle = (y: number) =>
-    y > armpit ? 0.5 + 1.72 * smooth((cloakTop - y) / (cloakTop - armpit), 0.08, 1) : 2.22 + 0.08 * (1 - y / armpit);
-  // The cloak is one hanging cloth: weights that vary smoothly across it (the
-  // robe's own, copied point by point, tore it into strips). The body above
-  // the waist, the hips below, the legs a little toward the hem (each its
-  // own side), and the arms a little at the points of the shoulders.
+  /** How far behind her (-z) her back is at (x, y); 0 beside her. */
+  const backDepth = (x: number, y: number) => {
+    const X = fX(y);
+    if (Math.abs(x) >= X) return 0;
+    const e = exponent(y);
+    return -fB(y) * (1 - (Math.abs(x) / X) ** e) ** (1 / e) + 0.045 * fall(y) ** 3;
+  };
+
+  // -- The cloak: a cape pinned along the tops of her shoulders and round
+  // the nape, chained to a clasp at her throat. It hangs straight down
+  // behind her as a panel narrower than her shoulders and hips, so her
+  // shoulders, the taper of her back and the swell of her hips show either
+  // side of it. In depth it falls as cloth does: over the shoulder blades,
+  // straight across the hollow of her waist to her seat, then down over the
+  // skirt to a ragged hem above the ankles, in soft folds that deepen as it
+  // falls.
+  const cloakTop = top + 0.004;
+  /** The ridge of the shoulder at |x|: where her section is just that wide. */
+  const ridge = (x: number) => {
+    if (x <= fX(top) + 0.004) return cloakTop;
+    let lo = yS - 0.1, hi = top;
+    for (let k = 0; k < 24; k++) {
+      const mid = (lo + hi) / 2;
+      if (fX(mid) > x + 0.004) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const CR = 96, CC = 72;
+  // Wide across the shoulder blades, gathered in to the small of her back
+  // under the girdle (narrower than her waist, so its curve shows either
+  // side), flaring again over her seat and down to the hem.
+  const capeW = (y: number) =>
+    y >= yW
+      ? 0.07 + 0.074 * smooth(y, yW + 0.01, yS - 0.04)
+      : 0.07 + 0.07 * smooth(yW - y, 0, yW - yHip + 0.06) + 0.06 * smooth(yHip - y, 0, yHip);
+  const cloakHem = (u: number) => 0.075 + 0.01 * Math.max(0, Math.sin(u * 37 + 0.7) * 0.7 + Math.sin(u * 83 + 2.1) * 0.4) - 0.03 * smooth(Math.abs(u - 0.5), 0.3, 0.5);
   const armL = boneIndex("ArmL"), armR = boneIndex("ArmR");
   const cloakSkin = (x: number, y: number): [number[], number[]] => {
-    const up = smooth(y, yHip + 0.06, yW);
-    const leg = 0.45 * smooth(yHip - y, 0, yHip);
-    const share = 0.5 + 0.5 * T.MathUtils.clamp(x / 0.1, -1, 1);
-    const arm = 0.25 * smooth(Math.abs(x), 0.09, 0.15) * smooth(y, yS - 0.12, yS - 0.04);
-    const core = 1 - arm, low = core * (1 - up);
-    if (up >= 1) return [[torso, x > 0 ? armL : armR, 0, 0], [core, arm, 0, 0]];
-    return [[torso, hips, legL, legR], [core * up, low * (1 - leg), low * leg * share, low * leg * (1 - share)]];
+    // Below the girdle it moves with the skirt it lies on, so a striding
+    // leg never pushes the skirt out through it.
+    if (y < yW) return skirtSkin(x, y);
+    // A little of the arm only at the pinned corners on the shoulders.
+    const arm = 0.2 * smooth(Math.abs(x), 0.09, 0.125) * smooth(y, yS - 0.04, yS + 0.01);
+    return [[torso, x > 0 ? armL : armR, 0, 0], [1 - arm, arm, 0, 0]];
   };
-  const CR = 96, CC = 84;
-  const cloakHem = (u: number) => 0.07 + 0.012 * Math.max(0, Math.sin(u * 37 + 0.7) * 0.7 + Math.sin(u * 83 + 2.1) * 0.4) + 0.04 * (1 - smooth(Math.abs(u - 0.5), 0.25, 0.5));
-  const cloakY = (v: number, u: number) => cloakTop + (cloakHem(u) - cloakTop) * v ** 1.12;
-  // The radius the cloth needs at each point (clear of the body, the
-  // skirt's folds and the sleeve heads), smoothed across the cloak so it
-  // hangs as one cloth: a hollow between two folds of need is bridged.
-  const need: number[][] = [], dirs: T.Vector2[][] = [], heights: number[][] = [];
+  // Each column hangs at a fixed x (from the shoulder seam down), u = 0 on
+  // her left (+x), u = 1 on her right.
+  const colX = (u: number, y: number) => (1 - 2 * u) * capeW(y);
+  const heights: number[][] = [], depth: number[][] = [];
   for (let i = 0; i <= CC; i++) {
-    const u = i / CC, nc: number[] = [], dc: T.Vector2[] = [], hc: number[] = [];
+    const u = i / CC, x0 = colX(u, yS - 0.02), yTop = ridge(Math.abs(x0)), yHem = cloakHem(u);
+    const hc: number[] = [], need: number[] = [];
     for (let j = 0; j <= CR; j++) {
-      const y = cloakY(j / CR, u), e = edgeAngle(y), a = e + u * (TAU - 2 * e);
-      const b = surface(y, a, 0, false), phi = Math.atan2(b.x, b.z);
-      nc.push(Math.max(Math.hypot(b.x, b.z) + 0.008 + 1.6 * FOLD * smooth(fall(y), 0, 0.3), sleeveR(y, phi) + 0.009));
-      dc.push(new T.Vector2(Math.sin(phi), Math.cos(phi)));
+      const y = yTop + (yHem - yTop) * (j / CR) ** 1.08, x = colX(u, y);
       hc.push(y);
+      // Clear the body, the skirt's deepest folds and the sleeve heads.
+      let d = backDepth(x, y) + 0.007 + 1.6 * FOLD * smooth(fall(y), 0, 0.3);
+      const sd = sleeveDepth(x, y);
+      if (sd > 0) d = Math.max(d, sd + 0.006);
+      need.push(j ? d : Math.max(0, d - 0.01));
     }
-    need.push(nc);
-    dirs.push(dc);
+    // Down her back the girdle holds it to her, so it follows the curve of
+    // her back into the waist; below, hanging cloth draws in toward her only
+    // slowly, and above anything that stands out below (the seat, the skirt)
+    // it leans out to meet it, bridging the hollow between.
+    const dc = need.slice();
+    const held = (y: number) => (y > yW - 0.03 ? 1.2 : 0.18);
+    for (let j = 1; j <= CR; j++) dc[j] = Math.max(dc[j], dc[j - 1] - held(hc[j]) * (hc[j - 1] - hc[j]));
+    for (let j = CR - 1; j > 0; j--) dc[j] = Math.max(dc[j], dc[j + 1] - (hc[j] > yW - 0.01 ? 1.4 : 0.4) * (hc[j] - hc[j + 1]));
     heights.push(hc);
+    depth.push(dc);
   }
-  const blur = (grid: number[][], reach: number, maxFirst: boolean) =>
-    grid.map((col, i) =>
-      col.map((_, j) => {
-        let s = 0, m = 0, n = 0;
-        for (let k = -reach; k <= reach; k++) {
-          const v = grid[T.MathUtils.clamp(i + k, 0, CC)][j];
-          s += v;
-          m = Math.max(m, v);
-          n++;
-        }
-        return maxFirst ? m : s / n;
-      }),
-    );
-  let R = blur(blur(need, 5, true), 7, false);
-  // Hanging cloth falls nearly straight: down each column it may draw in
-  // only slowly.
-  R = R.map((col, i) => {
-    const out: number[] = [];
-    col.forEach((r, j) => out.push(j ? Math.max(r, out[j - 1] - 0.36 * (heights[i][j - 1] - heights[i][j])) : r));
-    return out;
-  });
-  R = blur(R, 4, false);
+  // Smooth across the panel, so it hangs as one cloth.
+  const smoothed = depth.map((col, i) =>
+    col.map((_, j) => {
+      let s = 0, n = 0;
+      for (let k = -3; k <= 3; k++) {
+        s += depth[T.MathUtils.clamp(i + k, 0, CC)][j];
+        n++;
+      }
+      return Math.max(s / n, depth[i][j] - 0.002);
+    }),
+  );
+  // Its folds: few and shallow over her back, gathered at the waist, then
+  // fanning out below it, uneven in spacing and depth, wandering a little as
+  // they fall, with soft rounded crests.
+  const foldAt = (u: number, y: number) => {
+    const d = smooth(yW - y, 0, yW);
+    const w = u * 3.3 + 0.32 * Math.sin(u * 6.3 + 1.3) + 0.14 * Math.sin(u * 11.7 + 0.4) + (0.1 + 0.12 * d) * Math.sin(y * 6.5 + u * 4.1) + 0.05 * Math.sin(y * 17 + u * 9);
+    const f = Math.sin(TAU * w) * (0.55 + 0.45 * Math.sin(u * 8.3 + 2.2 + y * 2.5) ** 2) + 0.18 * Math.sin(TAU * 2.3 * w + 0.7 + y * 3);
+    return f > 0 ? f : -0.8 * (-f) ** 1.15;
+  };
   const cloakPts: T.Vector3[][] = [];
   for (let i = 0; i <= CC; i++) {
     const u = i / CC, column: T.Vector3[] = [];
-    // Soft folds, deepening as it falls; a little fuller toward the hem.
-    const w = u * 6 + 0.45 * Math.sin(u * 7 + 1.3) + 0.2 * Math.sin(u * 13 + 0.4);
-    let f = Math.sin(TAU * w);
-    f = f > 0 ? f : -0.7 * (-f) ** 1.3;
     for (let j = 0; j <= CR; j++) {
-      const y = heights[i][j], drop = smooth(yS - 0.05 - y, 0, yS);
-      const r = R[i][j] + 0.014 * drop * drop + (0.0015 + 0.013 * drop) * (f + 1);
-      column.push(new T.Vector3(dirs[i][j].x * r, y, dirs[i][j].y * r));
+      const y = heights[i][j], f = foldAt(u, y);
+      // A few soft ones over her back, none where the girdle gathers it,
+      // then deepening toward the hem.
+      const drop = y > yW ? 0.3 * smooth(yS - 0.08 - y, 0, 0.12) * smooth(y - yW, 0, 0.1) : 0.15 + 0.85 * smooth(yW - y, 0, 0.7 * yW);
+      const amp = 0.012 * drop + 0.003 * smooth(y, yW, yW + 0.09) * smooth(yS - y, 0, 0.06);
+      // The edges turn in a little toward her, as a hanging edge does.
+      const edge = Math.abs(1 - 2 * u), curl = 0.006 * smooth(edge, 0.8, 1) * smooth(yS - y, 0, 0.15);
+      const x = colX(u, y) * (1 + 0.04 * drop * f);
+      column.push(new T.Vector3(x, y, -(smoothed[i][j] + amp * (f + 1) - curl)));
     }
     cloakPts.push(column);
   }
+  // How far behind her (-z) the cape lies, by height and x.
+  const bk = (y: number, x: number) => Math.round(y / 0.01) * 1000 + Math.round(x / 0.01);
+  const capeMap = new Map<number, number>();
+  for (const column of cloakPts)
+    for (const q of column) {
+      const k = bk(q.y, q.x);
+      capeMap.set(k, Math.max(capeMap.get(k) ?? -1, -q.z));
+    }
   const cloakFold = (i: number, j: number) => {
-    const u = i / CC, w = u * 6 + 0.45 * Math.sin(u * 7 + 1.3) + 0.2 * Math.sin(u * 13 + 0.4), f = Math.sin(TAU * w);
-    return 1 - 0.2 * Math.max(0, -f) * smooth(j / CR, 0.1, 0.6);
+    const y = heights[i][j], f = foldAt(i / CC, y);
+    return 1 - 0.22 * Math.max(0, -f) * smooth(yW + 0.1 - y, 0, 0.4) + 0.04 * Math.max(0, f);
   };
   sheet(CR, CC, false, (j, i) => ({ p: cloakPts[i][j], c: C.cloak, s: cloakFold(i, j) }), false, cloakSkin);
   sheet(CR, CC, false, (j, i) => {
-    const p = cloakPts[i][j], r = Math.hypot(p.x, p.z);
-    return { p: new T.Vector3((p.x / r) * (r - 0.0035), p.y, (p.z / r) * (r - 0.0035)), c: C.lining, s: 0.62 };
+    const p = cloakPts[i][j];
+    return { p: new T.Vector3(p.x, p.y, p.z + 0.0035), c: C.lining, s: 0.62 };
   }, true, cloakSkin);
-  // Gilt down both front edges, round the collar and along the hem.
+  // Gilt down both edges, along the shoulders and the hem.
   tube(cloakPts[0], 0.003, false, cloakTrims);
   tube(cloakPts[CC], 0.003, false, cloakTrims);
   tube(cloakPts.map((c) => c[CR]), 0.0028, false, cloakTrims);
   tube(cloakPts.map((c) => c[0]), 0.0032, false, cloakTrims);
-  // The clasp: a gold ring at the throat, chained to the cloak's corners.
+  // The clasp: a gold ring at the throat, chained over her collarbones to
+  // the cape's pinned corners.
   const claspY = top - 0.016;
   const clasp = surface(claspY, 0).add(new T.Vector3(0, 0, 0.009));
   trims.push(new T.TorusGeometry(0.0105, 0.0028, 8, 28).translate(clasp.x, clasp.y, clasp.z));
-  for (const corner of [cloakPts[0][2], cloakPts[CC][2]]) {
-    const side = Math.sign(corner.x) || 1;
-    const end = clasp.clone().add(new T.Vector3(side * 0.0105, 0, 0));
-    const mid = corner.clone().lerp(end, 0.5).add(new T.Vector3(0, -0.006, 0.004));
-    tube([corner, mid, end], 0.0017, false);
+  for (const corner of [cloakPts[0][0], cloakPts[CC][0]]) {
+    const side = Math.sign(corner.x) || 1, pts: T.Vector3[] = [corner.clone()];
+    const a0 = side * (Math.PI / 2 - 0.25);
+    for (let k = 1; k <= 6; k++) {
+      const t = k / 7, y = corner.y + (claspY - corner.y) * t - 0.012 * Math.sin(Math.PI * t), a = a0 + (side * 0.16 - a0) * t;
+      pts.push(surface(y, a).addScaledVector(outward(y, a), 0.004));
+    }
+    pts.push(clasp.clone().add(new T.Vector3(side * 0.0105, 0, 0)));
+    tube(pts, 0.0017, false);
   }
 
   // -- One cloth mesh and one gilt mesh.
@@ -643,10 +728,39 @@ export function queenGown(scene: T.Object3D, white: boolean) {
     for (let j = 0; j < raw.length; j += 3)
       if (Math.max(op.getY(raw[j]), op.getY(raw[j + 1]), op.getY(raw[j + 2])) < 0.1) keep.push(raw[j], raw[j + 1], raw[j + 2]);
     old.setIndex(keep);
+    // Her shoes, tucked under the hem: narrower, and short in the heel so a
+    // trailing foot does not show behind the skirt.
+    {
+      const shoe = (side: number) => {
+        const c = new T.Vector3(), n = { k: 0 };
+        for (let i = 0; i < op.count; i++)
+          if (op.getY(i) < 0.1 && Math.sign(op.getX(i)) === side) {
+            c.x += op.getX(i);
+            c.z += op.getZ(i);
+            n.k++;
+          }
+        return n.k ? c.divideScalar(n.k) : c;
+      };
+      const centres = { [1]: shoe(1), [-1]: shoe(-1) } as Record<number, T.Vector3>;
+      for (let i = 0; i < op.count; i++) {
+        if (op.getY(i) >= 0.1) continue;
+        const c = centres[Math.sign(op.getX(i)) || 1];
+        const dz = op.getZ(i) - c.z;
+        op.setX(i, c.x + (op.getX(i) - c.x) * 0.85);
+        op.setZ(i, c.z + dz * (dz < 0 ? 0.6 : 0.92));
+      }
+      op.needsUpdate = true;
+      old.computeVertexNormals();
+    }
     const cordR = 0.0058, yC = yW + 0.001, cordColor = C.gold;
     const loop = Array.from({ length: 120 }, (_, k) => {
       const a = (k / 120) * TAU;
-      return surface(yC, a).addScaledVector(outward(yC, a), cordR * 0.8 + 0.0022).add(new T.Vector3(0, 0.0012 * Math.sin(3 * a), 0));
+      const p = surface(yC, a).addScaledVector(outward(yC, a), cordR * 0.8 + 0.0022).add(new T.Vector3(0, 0.0012 * Math.sin(3 * a), 0));
+      // Behind, it girdles the cape too, holding it in to her back.
+      let cape = -1;
+      for (const dx of [-0.01, 0, 0.01]) cape = Math.max(cape, capeMap.get(bk(yC, p.x + dx)) ?? -1);
+      if (cape > 0 && p.z < 0) p.z = Math.min(p.z, -(cape + cordR * 0.9 + 0.001));
+      return p;
     });
     const parts: T.BufferGeometry[] = [rope(new T.CatmullRomCurve3(loop, true), 240, cordR, true, cordColor, 70)];
     const ka = 0.42;
@@ -700,56 +814,293 @@ export function queenGown(scene: T.Object3D, white: boolean) {
     g.computeBoundingBox();
     g.computeBoundingSphere();
   }
-  // -- Her long hair (wizards.ts, laid where the capelet was) lies on the
-  // cloak: each lock is moved in or out as a whole, keeping its fall.
+  // -- Her long hair: wizards.ts sculpts it as thin flat locks from the crown.
+  // In their place one continuous mass that grows from her scalp: it covers
+  // the back of her head from the crown (under the circlet) round to behind
+  // her ears, falls from the fullest curve of the skull past the nape, and
+  // lies over her shoulder blades and down her back in a few broad, rounded
+  // sections that merge above and part below, swaying in shallow S-curves,
+  // each ending in a soft rounded tip of its own length.
   const hair = scene.getObjectByName("Livery") as T.SkinnedMesh | undefined;
   if (hair) {
-    const cloakR = new Map<string, number>();
-    const key = (y: number, phi: number) => `${Math.round(y / 0.025)},${Math.round(phi / 0.2)}`;
-    for (const column of cloakPts)
-      for (const q of column) {
-        const k = key(q.y, Math.atan2(q.x, q.z));
-        cloakR.set(k, Math.max(cloakR.get(k) ?? 0, Math.hypot(q.x, q.z)));
-      }
-    const outside = (y: number, phi: number) => {
-      let r = 0;
-      for (const dy of [-1, 0, 1]) for (const dp of [-1, 0, 1]) r = Math.max(r, cloakR.get(key(y + dy * 0.025, phi + dp * 0.2)) ?? 0);
-      return r;
+    const v = new T.Vector3();
+    // The head as the scan has it (face, scan hair and all), as a radius
+    // about its centre by direction: theta down from the top, alpha round
+    // from straight behind her (+ toward her left, +x).
+    const fp = face.geometry.getAttribute("position");
+    const hb = new T.Box3();
+    for (let i = 0; i < fp.count; i++) {
+      v.fromBufferAttribute(fp, i).applyMatrix4(faceToRoot);
+      if (v.y > top + 0.07) hb.expandByPoint(v);
+    }
+    const C = hb.getCenter(new T.Vector3());
+    C.y = hb.max.y - 0.5 * (hb.max.x - hb.min.x);
+    // Tuck the short scan hair under the longer locks below the ears.
+    // The portrait geometry is shared with other armies.
+    face.geometry = face.geometry.clone();
+    const baseHair = face.geometry.getAttribute("position");
+    const toFace = faceToRoot.clone().invert();
+    for (let i = 0; i < baseHair.count; i++) {
+      v.fromBufferAttribute(baseHair, i).applyMatrix4(faceToRoot);
+      const lower = smooth(C.y - v.y, 0.008, 0.085);
+      const rear = smooth(C.z - v.z, -0.006, 0.028);
+      const tuck = lower * rear;
+      v.x = C.x + (v.x - C.x) * (1 - 0.34 * tuck);
+      v.z += (C.z - v.z) * 0.32 * tuck;
+      v.applyMatrix4(toFace);
+      baseHair.setXYZ(i, v.x, v.y, v.z);
+    }
+    const NT = 48, NA = 72;
+    const rad = new Float32Array(NT * NA).fill(-1);
+    const binT = (th: number) => T.MathUtils.clamp(Math.floor((th / Math.PI) * NT), 0, NT - 1);
+    const binA = (al: number) => ((Math.floor(((al + Math.PI) / TAU) * NA) % NA) + NA) % NA;
+    for (let i = 0; i < fp.count; i++) {
+      v.fromBufferAttribute(fp, i).applyMatrix4(faceToRoot).sub(C);
+      const r = v.length();
+      const k = binT(Math.acos(T.MathUtils.clamp(v.y / r, -1, 1))) * NA + binA(Math.atan2(v.x, -v.z));
+      rad[k] = Math.max(rad[k], r);
+    }
+    // Fill the gaps, then soften: a scalp, not a scan's every lump.
+    for (let pass = 0; pass < 6; pass++) {
+      const next = rad.slice();
+      for (let a = 0; a < NT; a++)
+        for (let b = 0; b < NA; b++) {
+          let s = 0, n = 0, m = -1;
+          for (let da = -1; da <= 1; da++)
+            for (let db = -1; db <= 1; db++) {
+              const aa = a + da;
+              if (aa < 0 || aa >= NT) continue;
+              const r = rad[aa * NA + ((b + db + NA) % NA)];
+              if (r > 0) {
+                s += r;
+                n++;
+                m = Math.max(m, r);
+              }
+            }
+          if (n) next[a * NA + b] = pass < 3 && rad[a * NA + b] < 0 ? s / n : 0.5 * m + 0.5 * (s / n);
+        }
+      rad.set(next);
+    }
+    const headR = (th: number, al: number) => {
+      // Bilinear over the bins.
+      const ft = T.MathUtils.clamp((th / Math.PI) * NT - 0.5, 0, NT - 1.001), fa = ((al + Math.PI) / TAU) * NA - 0.5;
+      const t0 = Math.floor(ft), a0 = Math.floor(fa), wt = ft - t0, wa = fa - a0;
+      const g = (t: number, a: number) => Math.max(0, rad[Math.min(NT - 1, t) * NA + (((a % NA) + NA) % NA)]);
+      return (g(t0, a0) * (1 - wa) + g(t0, a0 + 1) * wa) * (1 - wt) + (g(t0 + 1, a0) * (1 - wa) + g(t0 + 1, a0 + 1) * wa) * wt;
     };
-    const p = hair.geometry.getAttribute("position");
-    // The locks fanned out over the old capelet to the points of the
-    // shoulders: gather them in behind her back.
-    // Gathered behind: narrower below the nape, and the outer locks, which
-    // wrapped forward over the capelet, drawn back off the shoulders.
-    for (let i = 0; i < p.count; i++) {
-      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-      const k = 1 - smooth(y, top - 0.06, top + 0.05);
-      if (k <= 0) continue;
-      const b = Math.min(1, Math.abs(x) / 0.14);
-      p.setX(i, x * (1 - 0.42 * k));
-      p.setZ(i, z - k * b * b * 0.09);
+    const dirOf = (th: number, al: number) => new T.Vector3(Math.sin(th) * Math.sin(al), Math.cos(th), -Math.sin(th) * Math.cos(al));
+    // What the falling hair lies on: her head, the cape and her body.
+    const capeBehind = (x: number, y: number) => {
+      let d = -1;
+      for (const dy of [-1, 0, 1]) for (const dx of [-1, 0, 1]) d = Math.max(d, capeMap.get(bk(y + dy * 0.01, x + dx * 0.01)) ?? -1);
+      return d;
+    };
+    const solid = (p: T.Vector3) => {
+      if (p.y > top) {
+        const q = p.clone().sub(C), r = q.length();
+        if (r < headR(Math.acos(T.MathUtils.clamp(q.y / r, -1, 1)), Math.atan2(q.x, -q.z)) + 0.002) return true;
+      }
+      if (inside(p.x, p.y, p.z, -0.006)) return true;
+      // (Not the sleeves: it falls behind her shoulders, inside their puff.)
+      const cb = capeBehind(p.x, p.y);
+      return cb > 0 && -p.z < cb + 0.005;
+    };
+    const K = 8, aHead = 1.24, aLow = 0.68;
+    const sec = (u: number) => ((u + 1) / 2) * K;
+    const hash = (n: number) => {
+      const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+      return s - Math.floor(s);
+    };
+    /** How far a point at u lies between sections (1 on a parting). */
+    const parting = (u: number) => {
+      const f = sec(u) % 1;
+      return Math.exp(-((Math.min(f, 1 - f) / 0.17) ** 2));
+    };
+    const tipY = (u: number) => {
+      const s = sec(u), f = s % 1, n = Math.min(K - 1, Math.floor(s));
+      const lobe = Math.sin(Math.PI * f) ** 0.4;
+      return 0.922 + 0.095 * u * u + 0.009 * Math.sin(11 * u) - (0.009 + 0.021 * hash(n + 3)) * lobe - 0.006 * lobe * Math.sin(TAU * 2 * f + 6 * hash(n));
+    };
+    const NC = 104, NR = 84;
+    type Row = { p: T.Vector3; out: T.Vector3; hang: number };
+    const columns: Row[][] = [];
+    for (let i = 0; i <= NC; i++) {
+      const u = (i / NC) * 2 - 1, al = u * aHead;
+      const path: Row[] = [];
+      // Over the skull, from the crown down to its fullest curve.
+      const th0 = 1.05 + 0.17 * u * u;
+      let best = -1;
+      for (let k = 0; k <= 60; k++) {
+        const th = th0 + (2.3 - th0) * (k / 60), d = dirOf(th, al);
+        // Bury the roots and temple edges in the scanned hairline.
+        const tuck = Math.max(1 - smooth(th - th0, 0, 0.38), smooth(Math.abs(u), 0.8, 1));
+        const p = C.clone().addScaledVector(d, headR(th, al) + 0.0025 - 0.019 * tuck);
+        const rho = Math.hypot(p.x - C.x, p.z - C.z);
+        if (th > 1.25 && rho < best - 0.002) break;
+        best = Math.max(best, rho);
+        path.push({ p, out: d, hang: 0 });
+      }
+      // Then it falls: past the nape, over the shoulders and down her back,
+      // its sides drawn round behind her.
+      const start = path[path.length - 1].p, yTip = tipY(u);
+      const ys: number[] = [], als: number[] = [], need: number[] = [];
+      for (let y = start.y - 0.004; y > yTip; y -= 0.004) {
+        const hang = start.y - y;
+        const a = al + (u * aLow - al) * smooth(hang, 0, 0.092) + 0.06 * Math.sin(hang / 0.075 + 2.1 * sec(u)) * smooth(hang, 0, 0.08);
+        const d = new T.Vector3(Math.sin(a), 0, -Math.cos(a));
+        const o = new T.Vector3(C.x, y, C.z);
+        let r = 0.26;
+        while (r > 0.01 && !solid(o.clone().addScaledVector(d, r))) r -= 0.008;
+        r += 0.008;
+        while (r > 0.01 && !solid(o.clone().addScaledVector(d, r))) r -= 0.001;
+        ys.push(y);
+        als.push(a);
+        // Blend the outer locks into the portrait's existing temple hair
+        // until they clear the neck and fan out over the cloak.
+        const temple = smooth(Math.abs(u), 0.65, 1) * smooth(y, top, top + 0.075);
+        need.push(r + 0.004 - 0.023 * temple);
+      }
+      const rho0 = Math.hypot(start.x - C.x, start.z - C.z), rawNeed = need.slice();
+      // Hanging hair: below the skull it curves in toward her nape and back
+      // as it falls, and leans out a little above what stands out below it
+      // (the shoulder blades), bridging the hollow between.
+      for (let j = 0; j < need.length; j++) need[j] = Math.max(need[j], (j ? need[j - 1] : rho0) - 0.45 * 0.004);
+      for (let j = need.length - 2; j >= 0; j--) need[j] = Math.max(need[j], need[j + 1] - 0.55 * 0.004);
+      // And never juts out from the head as a brim.
+      for (let j = 0; j < need.length; j++) need[j] = Math.min(need[j], Math.max(rawNeed[j], rho0 + 0.5 * (start.y - ys[j])));
+      const dHead = path[path.length - 1].out.clone();
+      for (let j = 0; j < need.length; j++) {
+        const d = new T.Vector3(Math.sin(als[j]), 0, -Math.cos(als[j])), hang = start.y - ys[j];
+        const out = dHead.clone().lerp(d, smooth(hang, 0, 0.07)).normalize();
+        path.push({ p: new T.Vector3(C.x, ys[j], C.z).addScaledVector(d, need[j]), out, hang });
+      }
+      // Even rows along its length.
+      const len = [0];
+      for (let k = 1; k < path.length; k++) len.push(len[k - 1] + path[k].p.distanceTo(path[k - 1].p));
+      const total = len[len.length - 1], col: Row[] = [];
+      let k = 0;
+      for (let j = 0; j <= NR; j++) {
+        const s = (j / NR) * total;
+        while (k < path.length - 2 && len[k + 1] < s) k++;
+        const w = T.MathUtils.clamp((s - len[k]) / Math.max(1e-6, len[k + 1] - len[k]), 0, 1);
+        const a = path[k], b = path[k + 1];
+        col.push({ p: a.p.clone().lerp(b.p, w), out: a.out.clone().lerp(b.out, w).normalize(), hang: a.hang + (b.hang - a.hang) * w });
+      }
+      columns.push(col);
     }
-    const gapAt = new Map<string, number>();
-    for (let i = 0; i < p.count; i++) {
-      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-      if (y > top + 0.03 || y < 0.3) continue;
-      const phi = Math.atan2(x, z), r0 = outside(y, phi);
-      if (!r0) continue;
-      const k = key(y, phi);
-      gapAt.set(k, Math.min(gapAt.get(k) ?? Infinity, Math.hypot(x, z) - r0));
+    // Across the columns, soften any kinks the obstacles left.
+    for (let pass = 0; pass < 2; pass++)
+      for (let j = 0; j <= NR; j++) {
+        const row = columns.map((c) => c[j].p.clone());
+        for (let i = 1; i < NC; i++) columns[i][j].p.copy(row[i - 1]).add(row[i + 1]).multiplyScalar(0.25).addScaledVector(row[i], 0.5);
+      }
+
+    const thick = (u: number, t: number, hang: number) => {
+      const crown = smooth(t, 0, 0.06);
+      // On her head it thins away to nothing at its sides, into the scan's
+      // own hair round her temples, leaving no edge.
+      const edge = 1 - (1 - 0.35 * smooth(hang, 0, 0.12)) * smooth(Math.abs(u), 0.55, 1);
+      const tip = t < 0.8 ? 1 : Math.sqrt(Math.max(0, 1 - ((t - 0.8) / 0.2) ** 2));
+      const body = 0.0075 + 0.0065 * smooth(hang, 0, 0.1) - 0.003 * smooth(hang, 0.15, 0.3);
+      // Each section rounded across, the partings between them deepening
+      // as they fall.
+      const f = sec(u) % 1, deep = 0.22 + 0.42 * smooth(hang, 0.02, 0.16);
+      const part = 1 - deep * Math.cos(Math.PI * f) ** 4;
+      return body * crown * edge * (0.12 + 0.88 * tip) * part;
+    };
+    const root = lin(0x4a3023), mid = lin(0x633d29), ends = lin(0x815338), gloss = lin(0xb08463);
+    const headI = boneIndex("Head");
+    const pos: number[] = [], col: number[] = [], si: number[] = [], sw: number[] = [], idx: number[] = [];
+    const put = (p: T.Vector3, c: RGB, y: number) => {
+      pos.push(p.x, p.y, p.z);
+      col.push(c[0], c[1], c[2]);
+      const wH = smooth(y, top + 0.02, top + 0.08);
+      si.push(headI, torso, 0, 0);
+      sw.push(wH, 1 - wH, 0, 0);
+      return pos.length / 3 - 1;
+    };
+    const shade = (u: number, t: number, hang: number, outer: boolean): RGB => {
+      const tone = t < 0.3 ? root.map((r, n) => r + (mid[n] - r) * smooth(t, 0, 0.3)) : mid.map((m, n) => m + (ends[n] - m) * smooth(t, 0.3, 1));
+      // Strands along its length, a little wavy.
+      const strand = 0.94 + 0.2 * Math.sin(u * 157 + 3.1 * t + 0.6 * Math.sin(t * 9)) + 0.06 * Math.sin(u * 61 + 1.3 + 7 * t) + 0.04 * Math.sin(u * 389 + 11 * t);
+      // Shadow down the partings, deepening as they part.
+      const shadow = 1 - (0.15 + 0.4 * smooth(hang, 0.02, 0.18)) * parting(u);
+      // The sheen: a soft band across the crown of the head and one where
+      // each section rolls over her shoulders, broken by the strands.
+      const broken = 0.55 + 0.45 * Math.sin(u * 113 + 2.3 * Math.sin(u * 17));
+      const band =
+        0.3 * Math.exp(-(((t - 0.13 - 0.02 * Math.sin(u * 5)) / 0.045) ** 2)) +
+        0.18 * Math.exp(-(((hang - 0.085 - 0.02 * Math.sin(sec(u) * 2.7)) / 0.035) ** 2)) * (1 - parting(u));
+      const lift = outer ? band * broken : 0;
+      const k = (outer ? 1 : 0.55) * strand * shadow;
+      return [tone[0] * k + gloss[0] * lift * 0.4, tone[1] * k + gloss[1] * lift * 0.4, tone[2] * k + gloss[2] * lift * 0.4];
+    };
+    const H = NR + 1;
+    const hairUV: number[] = [];
+    const outerId: number[] = [], innerId: number[] = [];
+    for (const outer of [true, false])
+      for (let i = 0; i <= NC; i++) {
+        const u = (i / NC) * 2 - 1;
+        for (let j = 0; j <= NR; j++) {
+          const r = columns[i][j], t = j / NR;
+          // (The underside sits a little in, so the two never touch.)
+          const p = r.p.clone().addScaledVector(r.out, outer ? thick(u, t, r.hang) : -0.0012);
+          // Pull in the sides at the nape, then let the locks drift
+          // across the cape. Move both surfaces together to preserve volume.
+          const drop = C.y - p.y;
+          const flow = smooth(drop, 0.008, 0.104);
+          const taper = 1 - 0.09 * flow * (1 - smooth(drop, 0.14, 0.23));
+          // The scan includes flared hair at the jaw. Follow the skull
+          // instead of treating those flared tips as part of the head.
+          const radial = Math.hypot(p.x - C.x, p.z - C.z);
+          const bound = 0.105 + 0.019 * smooth(drop, 0.09, 0.215);
+          const excess = Math.max(0, radial - bound) * (1 - smooth(drop, 0.145, 0.225));
+          p.x -= r.out.x * excess;
+          p.z -= r.out.z * excess;
+          p.x = C.x + (p.x - C.x) * taper + flow * (0.006 * Math.sin(36 * r.hang + u * 4) + 0.003 * Math.sin(11 * u + t * 14));
+          hairUV.push(i / NC, t);
+          (outer ? outerId : innerId).push(put(p, shade(u, t, r.hang, outer), p.y));
+        }
+      }
+    const at = (ids: number[], i: number, j: number) => ids[i * H + j];
+    for (let i = 0; i < NC; i++)
+      for (let j = 0; j < NR; j++) {
+        // Outer faces away from her; inner toward her.
+        const a = at(outerId, i, j), b = at(outerId, i + 1, j), c = at(outerId, i, j + 1), d = at(outerId, i + 1, j + 1);
+        idx.push(a, c, b, b, c, d);
+        const e = at(innerId, i, j), f = at(innerId, i + 1, j), g = at(innerId, i, j + 1), h = at(innerId, i + 1, j + 1);
+        idx.push(e, f, g, f, h, g);
+      }
+    // Close its tips.
+    for (let i = 0; i < NC; i++) {
+      const a = at(outerId, i, NR), b = at(outerId, i + 1, NR), e = at(innerId, i, NR), f = at(innerId, i + 1, NR);
+      idx.push(a, b, e, b, f, e);
     }
-    for (let i = 0; i < p.count; i++) {
-      const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-      if (y > top + 0.03 || y < 0.3) continue;
-      const d = gapAt.get(key(y, Math.atan2(x, z)));
-      if (d === undefined) continue;
-      const k = 1 - smooth(y, top - 0.02, top + 0.03);
-      const shift = k * (d - 0.004) * (d > 0 ? 0.85 : 1);
-      const rv = Math.hypot(x, z), r = rv - shift;
-      p.setXYZ(i, (x / rv) * r, y, (z / rv) * r);
-    }
-    p.needsUpdate = true;
-    hair.geometry.computeVertexNormals();
+    // Close its two side edges where it hangs free (on her head they thin
+    // away into her hair).
+    for (const i of [0, NC])
+      for (let j = 0; j < NR; j++) {
+        if (columns[i][j].hang < 0.03) continue;
+        const a = at(outerId, i, j), c = at(outerId, i, j + 1), e = at(innerId, i, j), g = at(innerId, i, j + 1);
+        if (i === 0) idx.push(a, e, c, c, e, g);
+        else idx.push(a, c, e, c, g, e);
+      }
+    const g = new T.BufferGeometry();
+    g.setAttribute("position", new T.Float32BufferAttribute(pos, 3));
+    g.setAttribute("color", new T.Float32BufferAttribute(col, 3));
+    g.setAttribute("skinIndex", new T.Uint16BufferAttribute(si, 4));
+    g.setAttribute("skinWeight", new T.Float32BufferAttribute(sw, 4));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    // Its colours as cast, for queenFlowers to undo the edge bake's rims.
+    // Install UVs after the cloth grading pass, which uses U as a fabric ID.
+    g.userData.hairUV = Float32Array.from(hairUV);
+    g.userData.queenHair = Float32Array.from(col);
+    hair.geometry.dispose();
+    hair.geometry = g;
+    const mat = new T.MeshStandardMaterial({ vertexColors: true, map: hairTexture(), bumpMap: hairTexture(), bumpScale: 0.00045, roughness: 0.68, metalness: 0 });
+    mat.userData.portrait = true;
+    hair.material = mat;
   }
   gownMesh.userData.queen = { knot: knot.toArray(), clasp: clasp.toArray() };
   scene.updateMatrixWorld(true);

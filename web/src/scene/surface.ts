@@ -1,5 +1,6 @@
 import * as T from "three";
 import { MarchingCubes } from "three/examples/jsm/objects/MarchingCubes.js";
+import { storeGeometry, storedGeometry } from "./figureCache";
 
 // Build a single surface from the overlapping volumes of each anatomical group.
 // Limit each brush to its bounding box and cache the unpainted surface across sides.
@@ -24,6 +25,12 @@ export function surface(
 ) {
   const existing = cache.get(key);
   if (existing) return existing.clone();
+  // Made by an earlier launch of this build (figureCache: board figures only).
+  const stored = storedGeometry("surface", key);
+  if (stored) {
+    cache.set(key, stored);
+    return stored.clone();
+  }
   const material = new T.MeshBasicMaterial();
   const field = new MarchingCubes(N, material, false, false, 32000);
   field.isolation = 0;
@@ -134,5 +141,6 @@ export function surface(
   field.geometry.dispose();
   material.dispose();
   cache.set(key, g);
+  storeGeometry("surface", key, g);
   return g.clone();
 }

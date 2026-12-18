@@ -199,6 +199,7 @@ export class AudioManager {
   private voiceLoads = new Map<string, Promise<void>>();
   private activeVoices = 0;
   private beds = new Map<BedName, Bed>();
+  private noiseCache = new Map<string, AudioBuffer>();
   private muted = true;
   private volume = 1;
   private started = false;
@@ -880,6 +881,243 @@ export class AudioManager {
     rubble.start(when + 0.04);
 
     this.duckBeds(0.7, 0.7);
+  }
+
+  /**
+   * One detonation of a kill, built in layers: a sub-bass punch felt more than
+   * heard, a hard transient crack, a body of filtered noise and a tail of
+   * debris - then the army's own voice on top (`timbre`): steel rings, arcane
+   * fire shimmers, earth rumbles, machines spit an electric snarl.
+   * `weight` 0..1 deepens and lengthens everything.
+   */
+  impactBoom(options: StrikeSoundOptions & { timbre?: "arcane" | "steel" | "earth" | "machine" } = {}): void {
+    if (!this.ctx || !this.master || this.muted) return;
+    const ctx = this.ctx;
+    const when = ctx.currentTime + Math.max(0, options.delay ?? 0);
+    const weight = Math.max(0, Math.min(1, options.weight ?? 0.5));
+    const level = 0.55 * (options.volume ?? 1);
+    const bus = this.spellBus(options.pan ?? 0, 0.5);
+    const timbre = options.timbre ?? "steel";
+
+    // The punch: a sine dropped fast through the sub range.
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = "sine";
+    sub.frequency.setValueAtTime(120 - weight * 40, when);
+    sub.frequency.exponentialRampToValueAtTime(30 - weight * 8, when + 0.35 + weight * 0.3);
+    subGain.gain.setValueAtTime(0.0001, when);
+    subGain.gain.exponentialRampToValueAtTime(level * 1.15, when + 0.006);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, when + 0.45 + weight * 0.4);
+    sub.connect(subGain);
+    subGain.connect(bus);
+    sub.start(when);
+    sub.stop(when + 0.9 + weight * 0.4);
+
+    // The crack: a few milliseconds of bright noise, the edge of the hit.
+    const crack = ctx.createBufferSource();
+    crack.buffer = this.cachedNoise(0.09, 6);
+    const snap = ctx.createBiquadFilter();
+    snap.type = "highpass";
+    snap.frequency.value = 1800 - weight * 700;
+    const crackGain = ctx.createGain();
+    crackGain.gain.value = level * 0.8;
+    crack.connect(snap);
+    snap.connect(crackGain);
+    crackGain.connect(bus);
+    crack.start(when);
+
+    // The body: the air moving, a lowpassed roar closing down.
+    const body = ctx.createBufferSource();
+    body.buffer = this.cachedNoise(0.7, 2.2);
+    const roar = ctx.createBiquadFilter();
+    roar.type = "lowpass";
+    roar.frequency.setValueAtTime(3200, when);
+    roar.frequency.exponentialRampToValueAtTime(260, when + 0.5 + weight * 0.3);
+    const bodyGain = ctx.createGain();
+    bodyGain.gain.setValueAtTime(level * 0.7, when);
+    bodyGain.gain.exponentialRampToValueAtTime(0.0001, when + 0.6 + weight * 0.3);
+    body.connect(roar);
+    roar.connect(bodyGain);
+    bodyGain.connect(bus);
+    body.start(when + 0.004);
+
+    // Debris coming back down.
+    const grit = ctx.createBufferSource();
+    grit.buffer = this.cachedNoise(0.5, 1.6);
+    const sift = ctx.createBiquadFilter();
+    sift.type = "bandpass";
+    sift.Q.value = 0.9;
+    sift.frequency.value = timbre === "earth" ? 900 : 2600;
+    const gritGain = ctx.createGain();
+    gritGain.gain.setValueAtTime(0.0001, when + 0.06);
+    gritGain.gain.exponentialRampToValueAtTime(level * (timbre === "earth" ? 0.5 : 0.28), when + 0.12);
+    gritGain.gain.exponentialRampToValueAtTime(0.0001, when + 0.62);
+    grit.connect(sift);
+    sift.connect(gritGain);
+    gritGain.connect(bus);
+    grit.start(when + 0.06);
+
+    // The army's own voice.
+    if (timbre === "steel") {
+      // Struck plate: short inharmonic partials.
+      for (const [hz, gain, decay] of [[523, 0.22, 0.5], [1187, 0.14, 0.35], [2093, 0.08, 0.22]] as const) {
+        const ring = ctx.createOscillator();
+        const ringGain = ctx.createGain();
+        ring.type = "triangle";
+        ring.frequency.value = hz * (0.94 + Math.random() * 0.12);
+        ringGain.gain.setValueAtTime(0.0001, when);
+        ringGain.gain.exponentialRampToValueAtTime(level * gain, when + 0.004);
+        ringGain.gain.exponentialRampToValueAtTime(0.0001, when + decay);
+        ring.connect(ringGain);
+        ringGain.connect(bus);
+        ring.start(when);
+        ring.stop(when + decay + 0.05);
+      }
+    } else if (timbre === "arcane") {
+      // Fire tearing open: a bright tone swept down through a resonant band.
+      const tone = ctx.createOscillator();
+      const toneGain = ctx.createGain();
+      tone.type = "sawtooth";
+      tone.frequency.setValueAtTime(1400, when);
+      tone.frequency.exponentialRampToValueAtTime(140, when + 0.45);
+      const band = ctx.createBiquadFilter();
+      band.type = "bandpass";
+      band.Q.value = 6;
+      band.frequency.setValueAtTime(2400, when);
+      band.frequency.exponentialRampToValueAtTime(400, when + 0.45);
+      toneGain.gain.setValueAtTime(0.0001, when);
+      toneGain.gain.exponentialRampToValueAtTime(level * 0.3, when + 0.01);
+      toneGain.gain.exponentialRampToValueAtTime(0.0001, when + 0.5);
+      tone.connect(band);
+      band.connect(toneGain);
+      toneGain.connect(bus);
+      tone.start(when);
+      tone.stop(when + 0.55);
+    } else if (timbre === "machine") {
+      // A short-circuit: a buzzing square snarl, crushed and falling.
+      const zap = ctx.createOscillator();
+      const zapGain = ctx.createGain();
+      zap.type = "square";
+      zap.frequency.setValueAtTime(220, when);
+      zap.frequency.exponentialRampToValueAtTime(55, when + 0.3);
+      const bite = ctx.createBiquadFilter();
+      bite.type = "lowpass";
+      bite.frequency.value = 2400;
+      zapGain.gain.setValueAtTime(0.0001, when);
+      zapGain.gain.exponentialRampToValueAtTime(level * 0.22, when + 0.005);
+      zapGain.gain.exponentialRampToValueAtTime(0.0001, when + 0.32);
+      zap.connect(bite);
+      bite.connect(zapGain);
+      zapGain.connect(bus);
+      zap.start(when);
+      zap.stop(when + 0.36);
+    } else {
+      // The ground giving way: a second, lower drop under the first.
+      const drop = ctx.createOscillator();
+      const dropGain = ctx.createGain();
+      drop.type = "sine";
+      drop.frequency.setValueAtTime(64, when + 0.03);
+      drop.frequency.exponentialRampToValueAtTime(22, when + 0.9);
+      dropGain.gain.setValueAtTime(0.0001, when + 0.03);
+      dropGain.gain.exponentialRampToValueAtTime(level * 0.8, when + 0.05);
+      dropGain.gain.exponentialRampToValueAtTime(0.0001, when + 0.95);
+      drop.connect(dropGain);
+      dropGain.connect(bus);
+      drop.start(when + 0.03);
+      drop.stop(when + 1);
+    }
+
+    this.duckBeds(0.55, 0.5 + weight * 0.5);
+  }
+
+  /**
+   * The danger before a kill: a low pulse that quickens, over a swelling band
+   * of air. Runs until the returned stop is called (the blow landing), or for
+   * `duration` seconds at most.
+   */
+  dangerRumble(options: SpellOptions = {}): () => void {
+    if (!this.ctx || !this.master || this.muted) return () => undefined;
+    const ctx = this.ctx;
+    const when = ctx.currentTime + Math.max(0, options.delay ?? 0);
+    const span = Math.max(0.3, Math.min(3, options.duration ?? 1.5));
+    const level = 0.32 * (options.volume ?? 1);
+    const bus = this.spellBus(options.pan ?? 0, 0.3);
+    const out = ctx.createGain();
+    out.gain.value = 1;
+    out.connect(bus);
+
+    // A heartbeat: a low tone gated by a quickening LFO.
+    const tone = ctx.createOscillator();
+    tone.type = "sine";
+    tone.frequency.setValueAtTime(48, when);
+    tone.frequency.linearRampToValueAtTime(62, when + span);
+    const gate = ctx.createGain();
+    gate.gain.value = 0;
+    const lfo = ctx.createOscillator();
+    lfo.type = "sine";
+    lfo.frequency.setValueAtTime(2.2, when);
+    lfo.frequency.exponentialRampToValueAtTime(7.5, when + span);
+    const depth = ctx.createGain();
+    depth.gain.value = 0.5;
+    const bias = ctx.createConstantSource();
+    bias.offset.value = 0.5;
+    lfo.connect(depth);
+    depth.connect(gate.gain);
+    bias.connect(gate.gain);
+    const toneGain = ctx.createGain();
+    toneGain.gain.setValueAtTime(0.0001, when);
+    toneGain.gain.exponentialRampToValueAtTime(level, when + span * 0.8);
+    tone.connect(gate);
+    gate.connect(toneGain);
+    toneGain.connect(out);
+
+    // Air drawn in toward the blow.
+    const air = ctx.createBufferSource();
+    air.buffer = this.cachedNoise(3.2, 0);
+    const band = ctx.createBiquadFilter();
+    band.type = "bandpass";
+    band.Q.value = 1.4;
+    band.frequency.setValueAtTime(260, when);
+    band.frequency.exponentialRampToValueAtTime(1500, when + span);
+    const airGain = ctx.createGain();
+    airGain.gain.setValueAtTime(0.0001, when);
+    airGain.gain.exponentialRampToValueAtTime(level * 0.45, when + span);
+    air.connect(band);
+    band.connect(airGain);
+    airGain.connect(out);
+
+    const end = when + span + 0.1;
+    for (const node of [tone, lfo, bias, air]) {
+      node.start(when);
+      node.stop(end);
+    }
+    let stopped = false;
+    return () => {
+      if (stopped || !this.ctx) return;
+      stopped = true;
+      const now = this.ctx.currentTime;
+      out.gain.cancelScheduledValues(now);
+      out.gain.setValueAtTime(out.gain.value, now);
+      out.gain.linearRampToValueAtTime(0, now + 0.04);
+      for (const node of [tone, lfo, bias, air]) {
+        try {
+          node.stop(now + 0.06);
+        } catch {
+          // Already stopped on its own.
+        }
+      }
+    };
+  }
+
+  /** A few fixed noise takes, reused: the kill layers fire often and close together. */
+  private cachedNoise(seconds: number, falloff: number): AudioBuffer {
+    const key = `${seconds}:${falloff}`;
+    let buffer = this.noiseCache.get(key);
+    if (!buffer) {
+      buffer = this.noiseBuffer(seconds, falloff);
+      this.noiseCache.set(key, buffer);
+    }
+    return buffer;
   }
 
   /**

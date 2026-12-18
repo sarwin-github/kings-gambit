@@ -29,8 +29,56 @@ function crust(dark = 0x341d17, light = 0x963410) {
   return geo;
 }
 
+export const METEOR_DURATION = 1.12;
+
+// Sweep a cooling, turbulent wake along the ballistic path. Ring positions
+// use seconds of flight, so the flame length follows speed at any frame rate.
+function meteorWake() {
+  const rows = 18, sides = 9;
+  const position = new T.BufferAttribute(new Float32Array((rows + 1) * sides * 3), 3);
+  position.setUsage(T.DynamicDrawUsage);
+  const colors: number[] = [], indices: number[] = [];
+  for (let j = 0; j <= rows; j++) {
+    const u = j / rows;
+    for (let k = 0; k < sides; k++) {
+      colors.push(1, 0.034 + 0.58 * (1 - u) ** 5, 0.008 + 0.14 * (1 - u) ** 9, (0.52 + 0.24 * Math.sin(k * 4.7 + 8 * u)) * (1 - u) ** 1.7);
+      const a = j * sides + k, b = j * sides + (k + 1) % sides;
+      if (j) indices.push(a - sides, a, b, a - sides, b, b - sides);
+    }
+  }
+  const geometry = new T.BufferGeometry();
+  geometry.setAttribute("position", position);
+  geometry.setAttribute("color", new T.Float32BufferAttribute(colors, 4));
+  geometry.setIndex(indices);
+  const mesh = new T.Mesh(geometry, new T.MeshBasicMaterial({
+    vertexColors: true, transparent: true, blending: T.AdditiveBlending, depthWrite: false,
+    side: T.DoubleSide, toneMapped: false,
+  }));
+  mesh.material.forceSinglePass = true;
+  mesh.frustumCulled = false;
+  const point = new T.Vector3();
+  function update(t: number, phase: number, rock: T.Group, path: (t: number, out: T.Vector3) => T.Vector3) {
+    for (let j = 0; j <= rows; j++) {
+      const u = j / rows, swirl = phase + 12 * u - 24 * t;
+      path(Math.max(0, t - 0.34 * u), point).sub(rock.position).divideScalar(rock.scale.x);
+      point.x += 0.105 * u * Math.sin(swirl);
+      point.z += 0.09 * u * Math.cos(1.4 * swirl);
+      const radius = 0.32 * (1 - u) ** 0.76 * (1 + 0.14 * Math.cos(swirl));
+      for (let k = 0; k < sides; k++) {
+        const a = 2 * Math.PI * k / sides + u;
+        const flicker = Math.sin(3 * a + swirl) * Math.cos(5 * a - 0.41 * swirl);
+        const width = radius * (0.88 + 0.24 * Math.sin(4 * a + swirl) + 0.38 * flicker);
+        position.setXYZ(j * sides + k, point.x + width * Math.cos(a), point.y + u * 0.19 * flicker, point.z + width * Math.sin(a));
+      }
+    }
+    position.needsUpdate = true;
+  }
+  return {mesh, update};
+}
+
 export async function meteorShower(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T.Vector3, blow:T.Vector3) {
-  await Promise.all([-1,1,0].map((lane,i) => meteor(scene,tweens,fx,at,blow,lane,i)));
+  const hits = await Promise.all([-1,1,0].map((lane,i) => meteor(scene,tweens,fx,at,blow,lane,i)));
+  return hits.every(Boolean);
 }
 
 async function meteor(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T.Vector3, blow:T.Vector3, lane:number, order:number) {
@@ -38,40 +86,46 @@ async function meteor(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T
   rock.name = "Falling meteor";
   const core = new T.Mesh(new T.IcosahedronGeometry(0.29,2), new T.MeshBasicMaterial({color:0xffac28,toneMapped:false}));
   const shell = new T.Mesh(crust(),new T.MeshStandardMaterial({vertexColors:true,roughness:0.98,emissive:0x340900}));
-  const tail = new T.Mesh(new T.ConeGeometry(0.28,1.65,16,1,true).translate(0,0.825,0),
-    new T.MeshBasicMaterial({color:0xff5514,transparent:true,opacity:0.68,depthWrite:false,blending:T.AdditiveBlending}));
+  const wake = meteorWake(), tail = wake.mesh;
   rock.add(core,shell,tail);
-  const offset = blow.clone().multiplyScalar(-1.6).setY(3.7);
-  const side = new T.Vector3(blow.z,0,-blow.x).multiplyScalar(lane);
-  offset.addScaledVector(side,0.68);
+  const side = new T.Vector3(blow.z,0,-blow.x).normalize().multiplyScalar(lane);
   const target = at.clone().addScaledVector(side,0.19);
-  rock.position.copy(target).add(offset);
+  const offset = blow.clone().setY(0).normalize().multiplyScalar([-1.48,-0.77,-1.06][order])
+    .addScaledVector(side, order === 0 ? 0.96 : 1.22);
+  const height = [3.1,3.42,3.76][order];
+  const path = (t:number, out:T.Vector3) => {
+    out.copy(target).addScaledVector(offset, 1 - t);
+    out.y += height * (1 - t) * (1 + 0.82 * t);
+    return out;
+  };
+  const start = [0, 0.17, 0.32][order];
+  const end = [0.72, 0.91, METEOR_DURATION][order];
+  path(0,rock.position);
   rock.visible=false;
   scene.add(rock);
-  let trail = 0;
-  const tangent = new T.Vector3();
+  let trail = 0.04, landed = false;
   try {
-    await tweens.to({duration:0.74,delay:order*0.145,easing:Ease.linear,onUpdate:t=>{
-      rock.visible=true;
-      rock.position.copy(target).addScaledVector(offset,1-t);
-      rock.position.y += 2.35*t*(1-t);
-      tangent.copy(offset);
-      tangent.y -= 2.35*(1-2*t);
-      tail.quaternion.setFromUnitVectors(up,tangent.normalize());
-      tail.scale.y = 0.42+0.63*t+0.11*Math.sin(t*58);
-      shell.rotation.set(t*5,t*3,t*2);
-      rock.scale.setScalar((lane===0?0.69:0.56)*(0.28+0.72*smoothstep(t,0,0.31)));
-      if(t>=trail) {
-        trail=t+0.098;
+    await tweens.to({duration:end,easing:Ease.linear,onUpdate:progress=>{
+      const t = (progress * end - start) / (end - start);
+      if (t <= 0) return;
+      rock.visible = true;
+      landed = progress >= 1;
+      path(t,rock.position);
+      shell.rotation.set(order + t*4,t*(2 + lane),t*(lane - 1));
+      rock.scale.setScalar((lane===0?0.69:0.56)*(0.4+0.6*smoothstep(t,0,0.19)));
+      wake.update(t, order * 2.4, rock, path);
+      if(!landed && t>=trail) {
+        trail=t+0.095;
         fx.spawnBurst(rock.position.clone(),0xff8118,3,{speed:0.64,life:0.26,radius:0.12,gravity:0.4,size:0.066});
         fx.spawnSmoke(rock.position.clone(),{count:1,scale:0.19,life:0.38,growth:2,rise:0.32,color:0x623726,opacity:0.48});
       }
     }});
   } finally {
-    if(lane && rock.position.distanceTo(target)<0.02) fx.spawnBurst(target,0xff8822,9,{speed:1.6,life:0.27});
+    if(landed) fx.spawnBurst(target,0xff8822,lane ? 9 : 15,{speed:1.6,life:0.27});
     scene.remove(rock);
     for(const part of [core,shell,tail]) {part.geometry.dispose();part.material.dispose();}
   }
+  return landed;
 }
 
 // A cupped blade with a raised midrib, rolled edges and a pale rim.
@@ -226,23 +280,37 @@ export async function throwSpear(scene:T.Scene,tweens:TweenManager,held:T.Mesh,t
   const start=spear.quaternion.clone();
   const direction=target.clone().sub(source);
   const tangent=new T.Vector3(), aim=new T.Quaternion();
-  const flight=direction.length()+0.81*spear.scale.y;
-  const lift=0.33;
+  const reach = 0.81 * spear.scale.y;
+  const duration = T.MathUtils.clamp(direction.length() / 8.5, 0.21, 0.32);
+  const lift = 9.81 * duration * duration / 8;
+  let landed = false;
+  const restore = () => {
+    scene.remove(spear);
+    held.visible = true;
+  };
   held.visible=false;
   scene.add(spear);
   try {
-    await tweens.to({duration:T.MathUtils.clamp(flight*0.16,0.48,0.72),easing:Ease.linear,onUpdate:t=>{
+    await tweens.to({duration,easing:Ease.linear,onUpdate:t=>{
       tangent.copy(direction);
       tangent.y+=4*lift*(1-2*t);
       aim.setFromUnitVectors(up,tangent.normalize());
-      spear.quaternion.slerpQuaternions(start,aim,smoothstep(t,0,0.28));
-      spear.position.lerpVectors(source,target,t).addScaledVector(tangent,-0.81*spear.scale.y*t);
+      spear.quaternion.slerpQuaternions(start,aim,smoothstep(t,0,0.19));
+      spear.position.lerpVectors(source,target,t).addScaledVector(tangent,-reach*t);
       spear.position.y+=4*lift*t*(1-t);
+      landed = t >= 1;
     }});
   } finally {
-    scene.remove(spear);
-    held.visible=true;
+    if (!landed) restore();
   }
+  if (!landed) return false;
+  // Resolve at tip contact so the impact and victim reaction start together.
+  // Carry the shaft a short distance through the hit before recovering it.
+  const contact = spear.position.clone();
+  void tweens.to({ duration: 0.105, easing: Ease.outCubic, onUpdate: t => {
+    spear.position.copy(contact).addScaledVector(tangent, 0.19 * t);
+  }}).finally(restore);
+  return true;
 }
 
 // --- Royal judgments ------------------------------------------------------
@@ -310,8 +378,8 @@ export async function fallingSword(scene:T.Scene,tweens:TweenManager,fx:EffectsS
 }
 
 /**
- * The wizard king's prayer answered: a shaft of holy light falls on the target,
- * gathers, then breaks across the square. Resolves at the moment of the kill.
+ * Three descending strikes. Reuse the beam, halo and pool between pulses,
+ * resolving on the last impact so the fall stays in sync.
  */
 export async function holyLight(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,ground:T.Vector3) {
   const group=new T.Group();
@@ -331,37 +399,53 @@ export async function holyLight(scene:T.Scene,tweens:TweenManager,fx:EffectsSyst
   scene.add(group);
   const parts=[outer,core,pool,halo];
   const dispose=()=>{scene.remove(group);for(const p of parts){p.geometry.dispose();p.material.dispose();}};
-  let mote=0;
-  const pose=(t:number,fade:number)=>{
-    const reach=smoothstep(t,0,0.3);
-    beam.scale.set(0.35+0.65*smoothstep(t,0.2,0.75),reach,0.35+0.65*smoothstep(t,0.2,0.75));
-    const pulse=0.85+0.15*Math.sin(t*34);
-    outer.material.opacity=0.32*pulse*fade;
-    core.material.opacity=(0.5+0.4*smoothstep(t,0.4,0.85))*fade;
-    pool.scale.setScalar(0.3+0.9*smoothstep(t,0.2,0.9));
-    pool.material.opacity=0.5*smoothstep(t,0.2,0.5)*fade;
-    halo.position.y=2.4-2.0*smoothstep(t,0.1,0.85);
-    halo.scale.setScalar(0.6+0.7*smoothstep(t,0.1,0.85));
-    halo.material.opacity=0.9*fade*smoothstep(t,0.05,0.2);
+  const hits = [
+    { start: 0, land: 0.16, x: -0.19, z: 0.09, size: 0.48 },
+    { start: 0.31, land: 0.47, x: 0.18, z: -0.085, size: 0.62 },
+    { start: 0.64, land: 1, x: 0, z: 0, size: 1 },
+  ];
+  let next = 0;
+  const pose = (t: number, fade: number) => {
+    const i = t < hits[1].start ? 0 : t < hits[2].start ? 1 : 2;
+    const pulse = hits[i];
+    const phase = (t - pulse.start) / (pulse.land - pulse.start);
+    const reach = smoothstep(phase, 0, 1);
+    const falloff = i === 2 ? fade : 1 - smoothstep(t, pulse.land + 0.025, hits[i + 1].start);
+    const width = pulse.size * (0.25 + 0.75 * reach);
+    group.position.set(ground.x + pulse.x, ground.y, ground.z + pulse.z);
+    beam.scale.set(width, reach, width);
+    outer.material.opacity = 0.31 * falloff;
+    core.material.opacity = (0.55 + 0.4 * reach) * falloff;
+    pool.scale.setScalar(pulse.size * (0.42 + 0.62 * reach));
+    pool.material.opacity = 0.55 * reach * falloff;
+    halo.position.y = 0.16 + 2.3 * (1 - reach);
+    halo.scale.setScalar(width * (1 + 0.4 * (1 - falloff)));
+    halo.material.opacity = 0.86 * falloff;
   };
-  let done=false;
+  pose(0, 1);
+  let landed = false;
   try {
     await tweens.to({duration:0.95,easing:Ease.linear,onUpdate:t=>{
-      pose(t,1);
-      if(t>=mote){
-        mote=t+0.06;
-        fx.spawnBurst(ground.clone().setY(ground.y+0.15),0xfff0b0,4,{speed:0.35,life:0.8,radius:0.42,gravity:-1.6,size:0.06});
+      pose(t, 1);
+      // A dropped frame may cross an impact between updates.
+      while (next < 2 && t >= hits[next].land) {
+        const pulse = hits[next++];
+        const at = ground.clone().add(new T.Vector3(pulse.x, 0.18, pulse.z));
+        fx.spawnFlash(at, 1.3 * pulse.size, 0.13);
+        fx.spawnBurst(at, 0xffde86, 12, {speed:1.5,life:0.32,radius:0.18,gravity:1.4,size:0.044});
       }
+      landed = t === 1;
     }});
-    done=true;
   } finally {
-    if(!done)dispose();
+    if (!landed) dispose();
   }
+  if (!landed) return false;
   const hit=ground.clone().setY(ground.y+0.55);
-  fx.spawnFlash(hit,4.6,0.34);
+  fx.spawnFlash(hit,2.65,0.3);
   fx.spawnBurst(hit,0xfff2c0,40,{speed:2.8,life:0.75,radius:0.25,gravity:-0.4,size:0.075});
   fx.spawnBurst(ground.clone().setY(ground.y+0.1),0xffd774,24,{speed:2.2,life:0.6,radius:0.5,gravity:1.2,size:0.06});
   void tweens.to({duration:0.6,easing:Ease.linear,onUpdate:t=>pose(1,1-t)}).finally(dispose);
+  return true;
 }
 
 /**

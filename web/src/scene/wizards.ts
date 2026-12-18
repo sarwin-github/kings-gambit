@@ -20,22 +20,18 @@ export function wizards(
     fold = white ? 0xb3ac99 : 0x41414a;
   const gold = king || queen ? 0xccaa63 : 0xa08050,
     patina = 0x695138;
-  // Bishop, knight and queen hoods are dyed, so the ranks read apart at a
+  // Bishop and queen hoods are dyed, so the ranks read apart at a
   // glance. The queen's is a soft, pale gold: yellowish, not yellow.
   const hoodRobe = bishop
       ? white ? 0xc3cedd : 0x1d2738
-      : rider
-        ? white ? 0xd9b5a8 : 0x33234a
-        : queen
-          ? white ? 0xeee3bb : 0x3e3724
-          : robe,
+      : queen
+        ? white ? 0xeee3bb : 0x3e3724
+        : robe,
     hoodFold = bishop
       ? white ? 0x8792a4 : 0x2f3c52
-      : rider
-        ? white ? 0x9c6f66 : 0x4c3868
-        : queen
-          ? white ? 0xb9a774 : 0x5b4f2e
-          : fold;
+      : queen
+        ? white ? 0xb9a774 : 0x5b4f2e
+        : fold;
 
   function cord(points: number[][], r: number, c: number) {
     const curve = new T.CatmullRomCurve3(
@@ -72,8 +68,9 @@ export function wizards(
     // front only shows where the hood is closed, under the chin).
     // Roomy, as in the reference: the brow overhangs the forehead by a few
     // centimetres and the face sits deep in the opening, in shadow.
+    const shortCowl = rank === "p" || rider;
     const knots = [
-      [0.866, 0.118, -0.088, 0.11],
+      [0.866, shortCowl ? 0.128 : 0.118, shortCowl ? -0.075 : -0.088, 0.11],
       [0.9, 0.102, -0.068, 0.12],
       [0.935, 0.092, -0.05, 0.14],
       [0.97, 0.095, -0.048, 0.165],
@@ -157,14 +154,25 @@ export function wizards(
         const p = [
           (a + ruck) * sn * (1 + 0.15 * flap),
           y - 0.006 * point / 0.026 * backness - 0.03 * flap,
-          zc + (b + ruck) * c - point - 0.06 * flap,
+          zc + (b + ruck) * c - point - (shortCowl ? 0.025 : 0.06) * flap,
         ];
         // Lie on the capelet rather than inside it: the hood's skirt rides
         // over the capelet's surface (see the mantle call in figureDetails).
         // Clear the capelet's folds, but settle the very edge down onto it so
         // it reads as one cloth lying on another, not a ridge.
         const edge = 1 - T.MathUtils.smoothstep(y, 0.866, 0.9);
-        p[1] = Math.max(p[1], capeletAt(p[0], p[2]) + 0.014 - 0.008 * edge);
+        if (shortCowl && y < 0.965) {
+          // Spread the gathered cloth from the jaw to the mantle without
+          // stacking several rings of fabric at the same height.
+          const t = (y - Y0) / (0.965 - Y0);
+          const roll = Math.sin(Math.PI * t) * Math.sin(3 * Math.PI * t + c + 0.5 * sn);
+          p[0] += sn * 0.005 * roll;
+          p[2] += c * 0.005 * roll;
+          const hem = capeletAt(p[0], p[2]) + 0.002;
+          p[1] = T.MathUtils.lerp(hem, 0.965, t) + 0.003 * roll;
+        } else if (!shortCowl) {
+          p[1] = Math.max(p[1], capeletAt(p[0], p[2]) + 0.014 - 0.008 * edge);
+        }
         v.push(...p);
         cav.push(T.MathUtils.clamp(0.86 + 10 * (gather + folds + drag + fall) - 0.05 * seam, 0.6, 1));
         if (open > 0.02 && (i === 0 || i === COLS)) trim[i === 0 ? 0 : 1].push(p);

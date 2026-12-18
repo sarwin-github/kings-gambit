@@ -3,30 +3,84 @@ import { MeshoptSimplifier } from "meshoptimizer/simplifier";
 let canReduce = false;
 if (MeshoptSimplifier.supported) MeshoptSimplifier.ready.then(() => { canReduce = true; });
 const boardMeshes = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+/**
+ * Close-up meshes: the camera pulled in (capture cinematics) used to swap in
+ * the whole sculpt, up to ~650k triangles for a monster body, drawn twice
+ * with the shadow pass: 110-170 ms frames for as long as the shot lasted. A
+ * figure filling the screen needs no more than about 60k.
+ */
+const nearMeshes = new WeakMap<THREE.BufferGeometry, THREE.BufferGeometry>();
+const NEAR_TRIS = 60000;
 
 // Keep original skin weights, UVs and normals. Only the triangle list changes.
-function boardMesh(source: THREE.BufferGeometry) {
-  const cached = boardMeshes.get(source);
+function boardMesh(source: THREE.BufferGeometry, near = false) {
+  const cache = near ? nearMeshes : boardMeshes;
+  const cached = cache.get(source);
   if (cached) return cached;
   const index = source.index;
   const pos = source.getAttribute("position");
-  if (!index || index.count < 3000 || source.groups.length || !(pos.array instanceof Float32Array)) return source;
+  if (!index || index.count < (near ? 3 * NEAR_TRIS : 3000) || source.groups.length || !(pos.array instanceof Float32Array)) return source;
   // Portraits and garments store XYZ, normals and UVs in an eight-float record.
   const stride = pos instanceof THREE.InterleavedBufferAttribute ? pos.data.stride : pos.itemSize;
   if (pos instanceof THREE.InterleavedBufferAttribute && pos.offset !== 0) return source;
+  // About a tenth, and never more than ~24k triangles: the sculpted monster
+  // bodies (hundreds of thousands) stopped at the error bound near 58k each.
+  const target = near ? 3 * NEAR_TRIS : Math.min(Math.floor(index.count * 0.09), 3 * 24000);
+  // The board level is cut from the close-up level when there is one: the
+  // same result for a fraction of the work on the 650k-triangle sculpts.
+  const from = (!near && nearMeshes.get(source)?.index) || index;
   const [indices] = MeshoptSimplifier.simplify(
-    new Uint32Array(index.array), pos.array, stride, 3 * Math.floor(index.count * 0.09), stride > 3 ? 0.0015 : 0.003,
+    new Uint32Array(from.array), pos.array, stride, 3 * Math.floor(target / 3),
+    near ? 0.01 : stride > 3 ? 0.0015 : index.count > 300000 ? 0.006 : 0.003,
   );
   const reduced = new THREE.BufferGeometry();
   for (const [key, attr] of Object.entries(source.attributes)) reduced.setAttribute(key, attr);
   reduced.setIndex(new THREE.BufferAttribute(pos.count < 65535 ? new Uint16Array(indices) : indices, 1));
-  boardMeshes.set(source, reduced);
-  source.addEventListener("dispose", () => { reduced.dispose(); boardMeshes.delete(source); });
+  cache.set(source, reduced);
+  source.addEventListener("dispose", () => { reduced.dispose(); cache.delete(source); });
   return reduced;
 }
 
+// Reduced meshes wanted ahead of time (prepareBoardDetail), made in idle
+// slices after the board is up rather than inside the boot (about a second).
+const pendingBoardMeshes = new Set<THREE.BufferGeometry>();
+const dropPending = (event: { target: THREE.BufferGeometry }) => { pendingBoardMeshes.delete(event.target); };
+let drainScheduled = false;
+// A busy game has no idle time: waiting on it (timeout 2 s, one mesh per
+// callback) left whole armies at full detail for minutes, and the lag that
+// caused kept it so. Each slice now runs for a few milliseconds regardless.
+function idle(work: (deadline?: IdleDeadline) => void) {
+  if (typeof requestIdleCallback === "function") requestIdleCallback(work, { timeout: 100 });
+  else setTimeout(work, 16);
+}
+function drainBoardMeshes(deadline?: IdleDeadline) {
+  drainScheduled = false;
+  const until = performance.now() + 6;
+  for (const source of pendingBoardMeshes) {
+    pendingBoardMeshes.delete(source);
+    source.removeEventListener("dispose", dropPending);
+    boardMesh(source, true);
+    boardMesh(source);
+    if (performance.now() > until && (!deadline || deadline.didTimeout || deadline.timeRemaining() < 4)) break;
+  }
+  if (pendingBoardMeshes.size && !drainScheduled) {
+    drainScheduled = true;
+    idle(drainBoardMeshes);
+  }
+}
+function queueBoardMesh(source: THREE.BufferGeometry) {
+  if (boardMeshes.has(source) || pendingBoardMeshes.has(source)) return;
+  pendingBoardMeshes.add(source);
+  source.addEventListener("dispose", dropPending);
+  if (!drainScheduled) {
+    drainScheduled = true;
+    idle(drainBoardMeshes);
+  }
+}
+
 import { figure } from "./armyFigures";
-import type { Lineup } from "../core/armies";
+import { loadFigureCache, preloadFigureCache, withFigureCache } from "./figureCache";
+import { initialLineup, type Lineup } from "../core/armies";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
@@ -39,7 +93,7 @@ import {
 } from "../assets/generated";
 import type { Faction, PieceKind } from "../core/types";
 import { DEFAULT_ERA, ERAS, type EraId, type EraRoster } from "./eras";
-import { BADGE_LIFT, BADGE_SCALE, TOKEN_SCALE, rankBadgeTexture, tacticalTokenTexture } from "./rankBadges";
+import { BADGE_LIFT, BADGE_SCALE, OVERLAY_LAYER, TOKEN_SCALE, rankBadgeTexture, tacticalTokenTexture } from "./rankBadges";
 import { radialTexture } from "./textures";
 import { wearSurface } from "./detail";
 import { Ease, type TweenManager } from "./tween";
@@ -56,6 +110,9 @@ import { attachWeapons, type AttachedArms } from "./weapons";
  */
 
 
+
+// The opening board's cached figure steps, read while the rest of the game starts.
+preloadFigureCache((["w", "b"] as const).map((side) => ({ army: initialLineup[side], side })));
 
 /** Rendered height (world units, 1 unit = 1 board square) per piece kind. */
 export const PIECE_HEIGHT: Record<PieceKind, number> = {
@@ -338,13 +395,27 @@ export class PieceView {
   /** Every mesh of the sculpt and its arms — shadows are pulled while burning. */
   private originals: THREE.BufferGeometry[] = [];
   private reduced = false;
+  /**
+   * Simplifies the far-board meshes ahead of need (cached per template
+   * geometry), in idle slices once the board is up. Left to setBoardDetail,
+   * the first camera move that carried a figure type past the distance
+   * threshold ran meshoptimizer inside that frame (it still does, for a mesh
+   * the idle queue has not reached yet).
+   */
+  prepareBoardDetail(): void {
+    if (canReduce) for (const source of this.originals) if (source) queueBoardMesh(source);
+  }
+
   setBoardDetail(enabled: boolean) {
     if (!canReduce || enabled === this.reduced) return;
+    // Still queued for the idle simplifier (prepareBoardDetail): keep the full
+    // mesh a moment longer rather than simplify inside this frame.
+    if (enabled && this.originals.some((source) => source && pendingBoardMeshes.has(source))) return;
     this.reduced = enabled;
     this.meshes.forEach((mesh, i) => {
       const source = this.originals[i];
       if (!source) return;
-      mesh.geometry = enabled ? boardMesh(source) : source;
+      mesh.geometry = enabled ? boardMesh(source) : nearMeshes.get(source) ?? source;
     });
   }
   private meshes: THREE.Mesh[] = [];
@@ -451,7 +522,7 @@ export class PieceView {
     const accent = FACTION_ACCENT[color];
     const glowMaterial = new THREE.MeshBasicMaterial({
       map: sharedGlowTexture(),
-      color: accent,
+      color: new THREE.Color(accent).multiplyScalar(glowGain),
       transparent: true,
       opacity: 0.16,
       depthWrite: false,
@@ -507,6 +578,8 @@ export class PieceView {
     badge.scale.setScalar(BADGE_SCALE[this.kind]);
     badge.position.y = this.displayedHeight + BADGE_LIFT;
     badge.renderOrder = 40;
+    // Drawn after post-processing, in its true colours (PostFX.render).
+    badge.layers.set(OVERLAY_LAYER);
     badge.visible = this.badgeWanted;
     badge.frustumCulled = false;
     this.badge = badge;
@@ -797,8 +870,10 @@ export class PieceView {
     const action = this.actions.get(name);
     if (!action || !this.mixer) return 0;
     const clip = action.getClip();
+    // A clip may carry its own playing length (a double strike needs longer).
+    const own = (clip.userData as { seconds?: number }).seconds;
     const target = name==="attack" && !this.majestic && this.visual.getObjectByName("StaffFocus") ? 1.28 : oneShotSeconds(this.kind, name);
-    const timeScale = THREE.MathUtils.clamp(
+    const timeScale = own ? clip.duration / own : THREE.MathUtils.clamp(
       clip.duration / target,
       this.majestic ? 0.45 : 0.75,
       this.majestic ? 1.6 : 2.6,
@@ -827,10 +902,14 @@ export class PieceView {
    * Starts the strike clip. Returns the playback length and the moment the
    * blade lands, so the caller can time sparks, sound and screen shake.
    */
-  playAttack(): { duration: number; impact: number } {
+  playAttack(): { duration: number; impact: number; hits?: number[] } {
     const duration = this.playOneShot("attack");
-    // The royal wind-up is longer, so the blow lands later in the clip.
-    return { duration, impact: duration * (this.majestic ? 0.56 : 0.42) };
+    // The royal wind-up is longer, so the blow lands later in the clip. A clip
+    // with several blows (combatMotion) names its killing one and the earlier
+    // ones, as fractions of the clip.
+    const own = this.actions.get("attack")?.getClip().userData as { impact?: number; hits?: number[] } | undefined;
+    const impact = own?.impact ?? (this.majestic ? 0.56 : 0.42);
+    return { duration, impact: duration * impact, hits: own?.hits?.map((h) => h * duration) };
   }
 
   /**
@@ -1036,6 +1115,18 @@ export class PieceView {
       (this.badge.material as THREE.SpriteMaterial).opacity = this.badgeOpacity * value;
     }
     if (this.tokenMaterial) this.tokenMaterial.opacity = this.tokenFade * value;
+  }
+
+  /**
+   * The materials whose shader program changes once setOpacity(<1) fades this
+   * figure: three.js draws a transparent double-sided material as two
+   * single-sided passes, each a program of its own. Nothing compiled those
+   * until a capture faded its victim, and on Direct3D each one took 0.3-3 s,
+   * mid-strike. The engine compiles them ahead (SceneEngine.queuePrograms).
+   */
+  fadeVariantMaterials(): THREE.Material[] {
+    const all = this.arms ? [...this.materials, ...this.arms.materials] : this.materials;
+    return all.filter((material) => material.side === THREE.DoubleSide);
   }
 
   /**
@@ -1330,6 +1421,16 @@ function sharedTokenGeometry(): THREE.PlaneGeometry {
 }
 
 let glowTexture: THREE.Texture | null = null;
+/**
+ * Strength of the faction aura under every figure. Bloom amplifies the
+ * additive disc, so with post-processing on it flooded each square in solid
+ * blue and red; the engine lowers it whenever the composer is active.
+ */
+let glowGain = 1;
+export function setPieceGlowGain(gain: number): void {
+  glowGain = gain;
+}
+
 function sharedGlowTexture(): THREE.Texture {
   if (!glowTexture) {
     glowTexture = radialTexture("rgba(255,255,255,0.9)", "rgba(255,255,255,0)");
@@ -1472,11 +1573,15 @@ export class PieceFactory {
   }
 
   private armyTemplate(color: Faction, kind: PieceKind): Template {
-    const army = this.lineup![color];
+    return this.templateFor(this.lineup![color], color, kind);
+  }
+
+  private templateFor(army: Lineup[Faction], color: Faction, kind: PieceKind): Template {
     const key = army + color + kind;
     let template = this.fantasyTemplates.get(key);
     if (!template) {
-      const {scene, clips} = figure(army, color, kind);
+      // Heavy bakes replay from the persistent figure cache when this build made them before.
+      const {scene, clips} = withFigureCache(army, color, kind, () => figure(army, color, kind));
       template = this.normalize(scene, kind, clips, true);
       this.fantasyTemplates.set(key, template);
     }
@@ -1533,8 +1638,33 @@ export class PieceFactory {
     this.clipListener = listener;
   }
 
+  /**
+   * Builds a line-up's twelve figures one task at a time. Left to the first
+   * rebuildPieces, they were all sculpted inside one task: 27 s with an empty
+   * figure cache (every launch after an update), long enough for Chrome to
+   * declare the page unresponsive and offer "Wait / Exit". Between figures the
+   * page now answers input and paints its loading screen.
+   */
+  async prepareArmies(lineup: Lineup, onProgress?: (loaded: number, total: number) => void): Promise<void> {
+    await loadFigureCache((["w", "b"] as const).map((side) => ({ army: lineup[side], side })));
+    const kinds: PieceKind[] = ["k", "q", "r", "b", "n", "p"];
+    const jobs = (["w", "b"] as const).flatMap((color) => kinds.map((kind) => ({ color, kind })));
+    let done = 0;
+    for (const { color, kind } of jobs) {
+      if (!this.fantasyTemplates.has(lineup[color] + color + kind)) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        this.templateFor(lineup[color], color, kind);
+      }
+      onProgress?.(++done, jobs.length);
+    }
+  }
+
   async load(onProgress?: (loaded: number, total: number) => void): Promise<void> {
-    if (this.lineup) { this.loaded = true; onProgress?.(12,12); return; }
+    if (this.lineup) {
+      await this.prepareArmies(this.lineup, onProgress);
+      this.loaded = true;
+      return;
+    }
     const kinds = Object.keys(PIECE_MODEL_URLS.w) as PieceKind[];
     const factions: Faction[] = ["w", "b"];
     const jobs: { faction: Faction; kind: PieceKind }[] = [];
@@ -1764,7 +1894,13 @@ export class PieceFactory {
 
     let skinned = false;
     scene.traverse((node) => {
-      if ((node as THREE.SkinnedMesh).isSkinnedMesh) skinned = true;
+      const mesh = node as THREE.SkinnedMesh;
+      if (!mesh.isSkinnedMesh) return;
+      skinned = true;
+      // The renderer depth-sorts by this sphere, computed once per mesh (it
+      // is never refreshed). Computed here, every clone copies it instead of
+      // skinning every vertex of every piece on the first frame.
+      if (!mesh.boundingSphere) mesh.computeBoundingSphere();
     });
 
     return { scene, scale, offset, skinned, clips, unit: height, baseY: box.min.y, ownLivery };

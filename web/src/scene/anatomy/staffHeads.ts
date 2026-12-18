@@ -1,5 +1,6 @@
 import * as T from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { staffGarland } from "./queenFlowers";
 import type { PieceKind } from "../../core/types";
 import { wizardLift } from "../portraits";
 
@@ -78,6 +79,58 @@ export function addStaffHead(scene: T.Group, rank: PieceKind, white: boolean) {
   scene.updateMatrixWorld(true);
 }
 
+/** Fit an eyepiece to the sage portrait, in scan coordinates. */
+export function fitMonocle(scene: T.Group) {
+  const face = scene.getObjectByName("Portrait-sage");
+  if (!face) return;
+  const rim = new T.MeshStandardMaterial({ color: 0xd9aa59, metalness: 0.64, roughness: 0.32 });
+  const glass = new T.MeshStandardMaterial({ color: 0xb0e1ec, transparent: true, opacity: 0.2, roughness: 0.16, depthWrite: false });
+  rim.userData.portrait = glass.userData.portrait = true;
+  const ring = new T.TorusGeometry(0.019, 0.0019, 8, 40);
+  const lug = new T.TorusGeometry(0.004, 0.0015, 5, 12).translate(0.016, -0.014, 0);
+  const wire = new T.CatmullRomCurve3([
+    new T.Vector3(0.016, -0.018, 0), new T.Vector3(0.025, -0.047, 0.003),
+    new T.Vector3(0.039, -0.059, -0.01), new T.Vector3(0.052, -0.04, -0.039),
+    new T.Vector3(0.078, -0.005, -0.059), new T.Vector3(0.082, 0.011, -0.074),
+    new T.Vector3(0.064, 0.009, -0.083),
+  ]);
+  const frame = new T.Mesh(mergeGeometries([ring, lug, new T.TubeGeometry(wire, 24, 0.00125, 5)])!, rim);
+  frame.name = "Monocle";
+  frame.position.set(0.04, 0.12, 0.095);
+  frame.rotation.set(-0.09, 0.395, 0);
+  frame.add(new T.Mesh(new T.CircleGeometry(0.0185, 40), glass));
+  face.add(frame);
+}
+
+/** The carved crook remains on the scanned shaft. Sparks live in the
+ * moving focus frame, so their timing works on cloned figures too. */
+export function chargeCrook(scene: T.Group, white: boolean) {
+  const focus = scene.getObjectByName("StaffFocus");
+  if (!focus) return;
+  const spark = new T.MeshBasicMaterial({
+    color: white ? 0xa2e5ff : 0xb0bbff, toneMapped: false,
+    blending: T.AdditiveBlending, transparent: true, depthWrite: false,
+  });
+  spark.userData.ownGlow = spark.userData.portrait = true;
+  const segment = (pts: number[][], radius: number) => {
+    const path = new T.CurvePath<T.Vector3>();
+    const v = pts.map(([x,y,z]) => new T.Vector3(x,y,z));
+    for (let i = 1; i < v.length; i++) path.add(new T.LineCurve3(v[i-1],v[i]));
+    return new T.TubeGeometry(path, 18, radius, 5);
+  };
+  const arcs = [
+    [[-0.019,0.015,0],[-0.041,0.005,0.009],[-0.031,-0.016,0.012],[-0.053,-0.024,0.01],[-0.037,-0.047,0.006],[0.01,-0.059,0]],
+    [[0.012,0.018,0],[0.031,0.043,0.004],[0.048,0.024,0.009],[0.062,0.03,0.012],[0.072,0.004,0.004],[0.043,-0.01,0]],
+  ];
+  arcs.forEach((points, i) => {
+    const dir = i ? 1 : -1;
+    const branch = [points[2], [0.026*dir,0.003,0.023], [0.018*dir,-0.008,0.018], [0,-0.014,0.006]];
+    const bolt = new T.Mesh(mergeGeometries([segment(points,0.0026), segment(branch,0.0016)])!, spark);
+    bolt.name = "StaticArc" + i;
+    focus.add(bolt);
+  });
+}
+
 type Build = (parts: T.BufferGeometry[], mat: T.Material, name: string) => T.Mesh;
 
 /** A slow breathing glow: an additive shell that swells and fades. */
@@ -135,6 +188,9 @@ function monkHead(mesh: Build, white: boolean) {
 }
 
 function moonHead(mesh: Build, white: boolean) {
+  mesh([staffGarland(white)], new T.MeshStandardMaterial({
+    vertexColors: true, side: T.DoubleSide, roughness: 0.68,
+  }), "QueenStaffGarland");
   // A celestial wand: a silver crescent moon, horns up, tapering to points,
   // cradling a glowing four-pointed star; gems hang from the horn tips.
   const arc = 1.38 * Math.PI, R = 0.042;

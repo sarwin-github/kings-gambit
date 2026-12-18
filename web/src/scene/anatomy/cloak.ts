@@ -41,7 +41,7 @@ export function wizardCloak(add: Add, white: boolean, royal: boolean, plain: boo
     const grow = smooth(t, 0.04, 0.2), back = Math.max(0, -Math.cos(a));
     // (A fuller flare and a bulge at the back read as a hump and a barrel.)
     const rx = 0.158 + 0.016 * grow + 0.058 * smooth(t, 0.3, 0.95),
-      rz = (0.127 + 0.027 * grow + 0.05 * smooth(t, 0.3, 0.95)) * (1 + 0.04 * back * grow + 0.03 * back * smooth(t, 0.5, 0.85));
+      rz = (0.121 + 0.018 * smooth(t, 0.08, 0.39) + 0.065 * smooth(t, 0.3, 0.95)) * (1 + 0.04 * back * grow + 0.03 * back * smooth(t, 0.5, 0.85));
     // Heavy cloth: folds deepen toward the hem, at uneven frequencies. They
     // only billow outward, so they never dip into the robe beneath.
     // Few, broad, rounded folds falling from the shoulders, as heavy wool
@@ -57,7 +57,10 @@ export function wizardCloak(add: Add, white: boolean, royal: boolean, plain: boo
     const wrinkle = 0.0042 * crease * (0.35 + 0.65 * smooth(t, 0.1, 0.9)) + 0.0018 * fine + 0.0028 * gather;
     // The open edges swing slightly forward as the cloak hangs.
     const lift = -0.01 * t * t * Math.cos(2 * a) + 0.012 * t ** 3 * wave;
-    const p = new T.Vector3((rx * fold + wrinkle - inset) * Math.sin(a), unlift(Y + lift), -0.006 + (rz * fold + wrinkle - inset) * Math.cos(a));
+    // Shallow pleats radiate down from the shoulder seam.
+    const pleat = 0.006 * back * (0.5 + 0.5 * Math.cos(19 * a + 0.5 * wave))
+      * smooth(t, 0.06, 0.21) * (1 - smooth(t, 0.3, 0.54));
+    const p = new T.Vector3((rx * fold + wrinkle - inset) * Math.sin(a), unlift(Y + lift), -0.006 + (rz * fold + wrinkle + pleat - inset) * Math.cos(a));
     // Where the capelet covers it, the cloak gathers in under it instead of
     // standing out past the capelet's folds.
     const room = capelet ? insideMantle(capelet, p.x, p.y, p.z) : null;
@@ -171,11 +174,11 @@ export function tuckUnderCloak(scene: T.Object3D) {
   const top = 1.06, hem = 0.045;
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    if (x > -0.02 || z > 0.03 || y < 0.5 || y > 0.99 || index.getX(i) !== torso || weight.getX(i) < 0.6) continue;
+    if ((x > -0.02 && z > -0.055) || z > 0.03 || y < 0.5 || y > 0.99 || index.getX(i) !== torso || weight.getX(i) < 0.6) continue;
     const t = (top - y) / (top - hem), grow = smooth(t, 0.04, 0.2);
     const a = Math.atan2(x, z + 0.006), back = Math.max(0, -Math.cos(a));
     const rx = 0.158 + 0.016 * grow + 0.095 * smooth(t, 0.3, 0.95);
-    const rz = (0.127 + 0.027 * grow + 0.1 * smooth(t, 0.3, 0.95)) * (1 + 0.1 * back * grow + 0.1 * back * smooth(t, 0.5, 0.85));
+    const rz = (0.113 + 0.024 * smooth(t, 0.08, 0.39) + 0.065 * smooth(t, 0.3, 0.95)) * (1 + 0.04 * back * grow + 0.03 * back * smooth(t, 0.5, 0.85));
     const e = Math.hypot(x / rx, (z + 0.006) / rz);
     // The back of the robe under the cloak rides the trunk only: the few
     // per cent of arm weight it kept from the scan swung it out through the

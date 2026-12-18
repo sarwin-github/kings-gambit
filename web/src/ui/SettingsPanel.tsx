@@ -14,6 +14,8 @@ export interface GameSettings {
   rotateBoard: boolean;
   /** Floating rank crests over every figure. */
   rankBadges: boolean;
+  /** Scene brightness in percent, 60-160 (100 = as staged). Kept on this device. */
+  brightness: number;
   muted: boolean;
 }
 
@@ -148,6 +150,21 @@ export function SettingsPanel({
             preset yourself turns that off.
           </p>
         )}
+
+        <div className="mt-4 flex items-center justify-between text-sm">
+          <label htmlFor="game-brightness" className="mc-display text-[0.6rem] tracking-[0.3em] text-[#a89268]">Brightness</label>
+          <span className="tabular-nums text-xs text-[#c8ab74]">{settings.brightness}%</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <input id="game-brightness" type="range" min={60} max={160} step={5}
+            className="h-9 min-w-0 flex-1 cursor-pointer touch-none accent-[#dfb665]"
+            value={settings.brightness} aria-valuetext={settings.brightness + "%"}
+            onChange={(event) => onChange({ ...settings, brightness: event.currentTarget.valueAsNumber })} />
+          <button type="button" className="mc-chip px-3 py-1.5 text-[0.68rem]" disabled={settings.brightness === 100}
+            onClick={() => onChange({ ...settings, brightness: 100 })}>
+            Reset
+          </button>
+        </div>
 
         <div className="mc-rule my-5" />
 
