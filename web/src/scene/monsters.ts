@@ -253,14 +253,14 @@ export function monsters(
         fill(0, 0.836, -0.048, 0.09, 0.114, 0.095, 0.035);
         for (const d of [-1, 1]) {
           fill(
-            w * 0.51 * d,
-            0.732,
-            0.096,
-            w * 0.54,
-            0.084,
-            0.076,
-            0.049,
-            d * 0.21,
+            w * 0.47 * d,
+            0.738,
+            0.098,
+            w * 0.53,
+            stag ? 0.067 : 0.077,
+            0.065 * build,
+            0.031,
+            d * 0.28,
           );
           fill(
             w * 0.69 * d,
@@ -323,29 +323,20 @@ export function monsters(
             fill(d * 0.082, 0.603, 0.024, 0.078, 0.136, 0.107, 0.036, -d * 0.26);
             fill(d * 0.111, 0.76, 0.122, 0.123, 0.079, 0.072, 0.039, d * 0.21);
           }
-          for (let i = 0; i < 5; i++) {
-            const u = i * 0.034;
-            fill(
-              d * (0.107 - u * 0.34),
-              0.704 - u,
-              0.111 - u * 0.166,
-              0.092 - u * 0.2,
-              0.022,
-              0.028,
-              0.016,
-              d * 0.5,
-            );
+          // Taper the obliques into the pelvis. The rook's lower ribs
+          // sweep around the mouth and the bishop carries external ribs.
+          const flank = brute ? 0.123 : stag ? 0.082 : 0.099;
+          fill(d * flank, 0.585, 0.056, 0.047, 0.121, 0.061, 0.026, -d * 0.34);
+          if (!stag) for (let i = 0; i < 3; i++) {
+            const u = i * 0.037;
+            fill(d * (w * 0.59 - u * 0.41), 0.681 - u, 0.103 - 0.17 * u,
+              w * 0.32, 0.019, 0.029, 0.017, d * 0.57);
           }
-          for (let i = 0; i < 3; i++)
-            fill(
-              d * 0.043,
-              0.636 - i * 0.049,
-              0.112 - i * 0.006,
-              0.046,
-              0.034,
-              0.022,
-              0.016,
-            );
+          if (!brute) for (let i = 0; i < 3; i++) {
+            const taper = 1 - 0.085 * i;
+            fill(d * 0.042 * taper, 0.642 - i * 0.052, 0.114 - i * 0.005,
+              0.044 * taper, 0.036, stag ? 0.022 : 0.032, 0.019, -d * 0.14);
+          }
           fill(d * 0.077, 0.828, 0.071, 0.02, 0.102, 0.024, 0.014, d * 0.44);
           // Broad scapular plane and its oblique upper ridge. The blade
           // narrows toward its lower point, inside the sweep of the lat.
@@ -370,7 +361,8 @@ export function monsters(
           // Obliques over the hips.
           fill(d * 0.098, 0.5, 0.03, 0.045, 0.075, 0.07, 0.03, d * 0.2);
         }
-        cut(0, 0.695, 0.182, 0.009, 0.144, 0.039, 0.012);
+        // The sternum joins the two chest planes above the softer abdomen.
+        fill(0, 0.753, 0.106, 0.053, 0.084, brute ? 0.066 : 0.046, 0.024);
         // The brute's second mouth: a vertical slit down the belly, sunk into
         // the hide with a thick rolled lip all round it, like the pawn's.
         if (brute) {
@@ -734,45 +726,40 @@ export function monsters(
         [0, 1.247 - i * 0.045, -0.037 - i * 0.046],
       ]));
 
-  // Worn cloth folds around the pelvis and hangs clear of the knees.
-  const panels: number[] = [],
-    seams: number[] = [];
-  for (let j = 0; j <= 10; j++)
-    for (let i = 0; i < 64; i++) {
-      const a = (i * Math.PI) / 32,
-        t = j / 10,
-        front = Math.cos(a);
-      const fold =
-        0.014 * Math.sin(11 * a + 0.73 * t) + 0.007 * Math.sin(17 * a + 2 * t);
-      // The waistband is drawn in to the waist (a little behind centre, where
-      // the back is deeper than the belly); the hem keeps its flare.
-      const ease = brute ? T.MathUtils.smoothstep(t, 0.06, 0.47) : 0;
-      const r = 0.15 + 0.052 * Math.sin(t * 1.87) + fold * t + 0.011 * ease;
-      const hem =
-        0.298 -
-        (bishop || queen || king ? 0.107 : 0.036) *
-          Math.pow(Math.abs(front), 5) -
-        0.045 * Math.sin(3 * a + 0.5) -
-        0.019 * Math.cos(9 * a) -
-        0.016 * Math.sin(16 * a);
-      panels.push(
-        r * Math.sin(a),
-        0.461 - t * (0.461 - hem),
-        (0.128 + 0.051 * t + fold * t + 0.021 * ease) * front - 0.008 + 0.025 * t +
-          // Flare out over the knees, which the crouched stance pushes forward.
-          0.024 * t * t * Math.max(0, front),
-      );
-      if (j) {
-        const a = (j - 1) * 64 + i,
-          b = (j - 1) * 64 + ((i + 1) % 64);
-        seams.push(a, a + 64, b, b, a + 64, b + 64);
+  // Two small fans of kelp tucked into the strap. Each blade has a
+  // raised midrib and independent edges, leaving the hips open.
+  const panels: number[] = [], seams: number[] = [];
+  const rows = 14, cols = 10;
+  for (const facing of [0, Math.PI]) {
+    for (let blade = -2; blade <= 2; blade++) {
+      const phase = blade * 2.3 + facing + rank.charCodeAt(0);
+      const length = (brute || maw ? 0.177 : 0.205) - 0.047 * Math.abs(blade) + 0.011 * Math.sin(phase);
+      for (let j = 0; j <= rows; j++) {
+        const t = j / rows, drape = smooth(t, 0, 0.44);
+        for (let i = 0; i <= cols; i++) {
+          const u = 2 * i / cols - 1;
+          const wave = Math.sin(12 * t + phase + u);
+          const width = (0.236 + 0.025 * wave) * (1 - 0.94 * t ** 2);
+          const a = facing + blade * 0.424 + u * width + t * 0.094 * Math.sin(6 * t + phase);
+          const rib = (i === cols / 2 ? 0.005 : 0) + 0.005 * wave * u * u;
+          const fall = length * t + 0.011 * u * Math.sin(phase) * t;
+          const flare = smooth(fall, 0, 0.105);
+          const rx = 0.155 + 0.041 * flare + rib;
+          const rz = 0.134 + 0.019 * drape + rib + (facing === 0 ? 0.041 * flare : 0);
+          const p = panels.length / 3;
+          panels.push(rx * Math.sin(a), 0.456 - fall, rz * Math.cos(a) - 0.008 + 0.009 * t);
+          if (j && i) seams.push(p-cols-2, p-1, p-cols-1, p-cols-1, p-1, p);
+        }
       }
     }
-  const skirt = new T.BufferGeometry();
-  skirt.setAttribute("position", new T.Float32BufferAttribute(panels, 3));
-  skirt.setIndex(seams);
-  skirt.computeVertexNormals();
-  as(TONE.cloth, () => add(skirt, lining, 0, 0, 0));
+  }
+  const kelp = new T.BufferGeometry();
+  kelp.setAttribute("position", new T.Float32BufferAttribute(panels, 3));
+  kelp.setIndex(seams);
+  kelp.computeVertexNormals();
+  lane = i => [Math.floor(i / (cols + 1)) % (rows + 1) / rows, (i % (cols + 1)) / cols];
+  as(TONE.cloth, () => add(kelp, lining, 0, 0, 0));
+  lane = null;
   // A rawhide strap cinched over the waistband: it tapers with the waist so
   // it sits on the hide all the way round, over the cloth it holds up.
   const belt = (y: number) => {

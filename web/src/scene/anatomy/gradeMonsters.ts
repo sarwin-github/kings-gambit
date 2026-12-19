@@ -50,7 +50,7 @@ function palette(white: boolean) {
         grime: c(0x3c2e22),
         mud: c(0x4a3a2a),
         scar: c(0xc6a596),
-        cloth: c(0x7f7461),
+        cloth: c(0x686a46),
         hem: c(0x463726),
         stain: c(0x5e4c33),
         leather: c(0x4a3324),
@@ -75,7 +75,7 @@ function palette(white: boolean) {
         mud: c(0x2a2018),
         scar: c(0x7a5a50),
         // Rags dyed with madder long ago, now nearly black with filth.
-        cloth: c(0x3c2a27),
+        cloth: c(0x414130),
         hem: c(0x1e1612),
         stain: c(0x2a1d19),
         leather: c(0x2c1e16),
@@ -374,7 +374,7 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean) {
       // Darker blotches and freckling through the pigment.
       target.multiplyScalar(0.8 + 0.3 * smooth(noise(9, 17), -0.35, 0.35));
       const belly = smooth(nv.z, 0.2, 0.9) * smooth(up, 0.35, 0.5) * (1 - smooth(up, 0.72, 0.85));
-      target.lerp(P.belly, 0.4 * belly);
+      target.lerp(P.belly, 0.26 * belly);
       // The legs: no pale stockings. Blotched and a shade darker than the
       // trunk, like the dorsal hide.
       const leg = Math.min(1, thigh[i] + shin[i]);
@@ -400,6 +400,14 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean) {
       if (thin > 0.05) {
         const vein = Math.abs(noise(13, 43) + 0.28 * noise(34, 12));
         target.lerp(P.flush, thin * 0.46 * (1 - smooth(vein, 0.01, 0.075)));
+      }
+      // Long grain follows the rib fan. The belly is warmer and smoother
+      // than the hide under the arms, with a cool shadow beneath each rib.
+      if (r === TONE.skin && a > 0.49 && a < 0.84 && v.z > 0.04) {
+        const front = smooth(v.z, 0.04, 0.115) * smooth(a, 0.49, 0.57) * (1 - smooth(a, 0.76, 0.84));
+        const fibre = fbm(v.x * 19, (a - 0.42 * Math.abs(v.x)) * 43, v.z * 11);
+        target.lerp(P.dorsal, front * 0.2 * smooth(-nv.y, 0.04, 0.72));
+        target.multiplyScalar(1 + 0.16 * fibre * front);
       }
       if (!dirt) return target;
       // Ground-in dirt: feet and shins, knees, and the hands.
@@ -526,11 +534,11 @@ function grade(mesh: T.SkinnedMesh, rank: PieceKind, white: boolean) {
         const rel = (v.y - clothLo) / Math.max(1e-3, clothHi - clothLo);
         out.copy(P.cloth);
         out.lerp(P.stain, 0.75 * smooth(noise(6.5, 21), -0.05, 0.3));
-        // Drips and streaks running down the weave.
-        out.multiplyScalar(0.78 + 0.3 * smooth(fbm(v.x * 38, v.y * 3, v.z * 38), -0.2, 0.25));
-        // Mud wicked up from the hem; sweat-dark at the waistband.
-        out.lerp(P.hem, 0.75 * (1 - smooth(rel, 0.0, 0.5)) * (0.7 + 0.3 * smooth(noise(11, 4), -0.3, 0.3)));
-        out.multiplyScalar(1 - 0.25 * smooth(rel, 0.85, 1));
+        // A lighter central vein, translucent margins and dried tips.
+        const midrib = 1 - smooth(Math.abs(a - 0.5), 0, 0.15);
+        out.lerp(P.hem, 0.68 * smooth(t, 0.66, 1));
+        out.multiplyScalar((0.84 + 0.51 * midrib + 0.17 * Math.abs(2 * a - 1)) *
+          (1 - 0.52 * smooth(rel, 0.76, 0.98)) * (0.77 + 0.23 * smooth(t, 0.04, 0.48)));
         break;
       }
       case TONE.leather:
@@ -563,7 +571,7 @@ SURFACE[TONE.glint] = "gloss";
 SURFACE[TONE.horn] = "keratin";
 SURFACE[TONE.bone] = "bone";
 SURFACE[TONE.talon] = "keratin";
-SURFACE[TONE.cloth] = "cloth";
+SURFACE[TONE.cloth] = "kelp";
 SURFACE[TONE.leather] = "leather";
 SURFACE[TONE.rope] = "cloth";
 SURFACE[TONE.tendril] = "flesh";
@@ -703,9 +711,15 @@ function surfaceMonster(g: T.BufferGeometry, atlas: MonsterAtlas) {
     const [a, b] = project(pos.getX(i) - sx, pos.getY(i), pos.getZ(i) - sz, nor, i);
     // Keep a continuous hide projection over the shoulder blades. Blending
     // by the local normal alone reverses the grain at every raised ridge.
-    const back = role(i) === TONE.skin ? lane.getX(i) : 0;
+    const torso = role(i) === TONE.skin && lane.getY(i) > 0;
+    const back = torso ? lane.getX(i) : 0;
     flat[2 * i] = T.MathUtils.lerp(a, -pos.getX(i) * 1.1, back);
     flat[2 * i + 1] = T.MathUtils.lerp(b, pos.getY(i), back);
+    if (torso && pos.getZ(i) > 0) {
+      const front = smooth(pos.getZ(i), 0.04, 0.12) * (1 - smooth(Math.abs(pos.getX(i)), 0.11, 0.2));
+      flat[2 * i] = T.MathUtils.lerp(a, pos.getX(i) * 1.12, front);
+      flat[2 * i + 1] = T.MathUtils.lerp(b, pos.getY(i), front);
+    }
     if (isSwept(i)) continue;
     const key = part[i] + ":" + SURFACE[role(i)];
     const e = centre.get(key) ?? [0, 0];
@@ -720,7 +734,9 @@ function surfaceMonster(g: T.BufferGeometry, atlas: MonsterAtlas) {
     let u: number, w: number;
     const s = isSwept(i);
     if (surface === "gloss") [u, w] = GLOSS_UV;
-    else if (s) {
+    else if (role(i) === TONE.cloth) {
+      [u, w] = monsterUV(surface, (lane.getY(i) - 0.5) * 0.94 / TILE, 0.95 - 0.89 * lane.getX(i));
+    } else if (s) {
       // Round the part (mirrored, so there is no seam) at the root's
       // circumference, converging toward the tip as horn does; along it
       // from the tip, which sits at the top of the tile.

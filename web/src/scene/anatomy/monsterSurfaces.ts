@@ -24,7 +24,7 @@ import { cachedValue } from "../figureCache";
  *                    fin membranes (right half): veined along their length
  *      5   enamel    teeth (faint crazing), and a flat, glossy patch for wet
  *                    mouths and eyes
- *      6-7 cloth     the Templars' wool / linen, copied
+ *      6 cloth       woven rope; 7 kelp: wet, fibrous blades
  *      8-9 leather   the Templars' leather, copied
  *
  * Swept parts (horn, claw, spine, rib, tentacle, fin) are laid out along
@@ -48,7 +48,8 @@ export const MONSTER_COLUMN = {
   flesh: [4, 0.5],
   membrane: [4.5, 0.5],
   enamel: [5, 1],
-  cloth: [6, 2],
+  cloth: [6, 1],
+  kelp: [7, 1],
   leather: [8, 2],
 } as const;
 export type MonsterSurface = keyof typeof MONSTER_COLUMN;
@@ -96,7 +97,7 @@ const ridge = (n: number, sharp: number) => Math.pow(1 - Math.min(1, Math.abs(2 
 export function monsterAtlas(): MonsterAtlas {
   if (atlas) return atlas;
   // The same bytes on every launch of a build: kept in the figure cache.
-  const { albedo, surface, normal, tint } = cachedValue("monster-atlas", bakeMonsterAtlas);
+  const { albedo, surface, normal, tint } = cachedValue("monster-atlas-kelp", bakeMonsterAtlas);
   const made = { map: dataTexture(albedo, W, H), surface: dataTexture(surface, W, H), normal: dataTexture(normal, W, H) };
   for (const t of Object.values(made)) t.name = "monster-atlas";
   atlas = { ...made, tint };
@@ -133,6 +134,17 @@ function bakeMonsterAtlas() {
   bone(set);
   flesh(set);
   enamel(set);
+  // Undulating longitudinal strands with shallow grooves between them.
+  for (let y = 0; y < H; y++) for (let x = 0; x < C; x++) {
+    const u = x / C, v = y / H;
+    const warp = u + 0.032 * fbm(u, v, 5, 3, 613, 2);
+    const strand = ridge(vnoise(warp * 37, v * 4, 37, 4, 619), 9);
+    const fleck = fbm(u, v, 46, 32, 643, 2);
+    const ridgeLine = Math.exp(-((u - 0.5) ** 2) * 1200);
+    const pigment = 0.66 + 0.21 * ridgeLine - 0.17 * strand + 0.16 * fleck;
+    set(MONSTER_COLUMN.kelp[0] * C + x, y, pigment, pigment * 1.05, pigment * 0.87,
+      0.38 + 0.16 * fleck + 0.08 * strand, 0.0006 * ridgeLine - 0.00021 * strand + 0.0001 * fleck);
+  }
 
   // Fields to texels, column group by column group: grime settles in the
   // hollows (darker, rougher), relief exaggerated as a miniature painter
@@ -144,6 +156,7 @@ function bakeMonsterAtlas() {
     ["flesh", 140, 2.2],
     ["membrane", 120, 1.6],
     ["enamel", 80, 1.6],
+    ["kelp", 200, 2.1],
   ];
   for (const [key, gain, relief] of groups) {
     const [start, span] = MONSTER_COLUMN[key];
@@ -252,8 +265,8 @@ function hide(set: Setter) {
       const mottle = smooth(fbm(u, v, 20, 10, 729, 3), 0.3, 0.7);
       // Redder where the blood shows through, greyer in the dark blotches.
       const flush = smooth(fbm(u, v, 6, 3, 731, 3), 0.45, 0.7);
-      const t = 0.68 + 0.42 * (broad - 0.5) + 0.2 * (mottle - 0.5) - 0.22 * freckle + 0.08 * (cell.id - 0.5) * patch
-        + 0.06 * wart - 0.16 * fold - 0.06 * fine;
+      const t = 0.68 + 0.31 * (broad - 0.5) + 0.13 * (mottle - 0.5) - 0.16 * freckle + 0.08 * (cell.id - 0.5) * patch
+        + 0.035 * wart - 0.095 * fold - 0.045 * fine;
       set(
         x, y,
         t * (1 + 0.07 * flush - 0.06 * vein),
@@ -261,7 +274,7 @@ function hide(set: Setter) {
         t * (1 - 0.07 * flush + 0.03 * (1 - broad) - 0.02 * vein),
         // An oily sheen on the crests (warts, pebbles), duller in the folds.
         0.74 - 0.12 * wart - 0.06 * pebble + 0.1 * fold + 0.05 * pore,
-        0.0003 * pebble + 0.0009 * wart - 0.0009 * fold - 0.0004 * fine - 0.0002 * pore + 0.00025 * blot,
+        0.00022 * pebble + 0.00051 * wart - 0.00055 * fold - 0.00028 * fine - 0.00025 * pore + 0.00025 * blot,
       );
     }
 }
