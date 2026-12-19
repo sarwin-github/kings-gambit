@@ -27,6 +27,9 @@ function normalsByVariant(ssao: SSAOPass): void {
   const variants = new Map<string, THREE.MeshNormalMaterial>();
   const meshes: THREE.Mesh[] = [];
   const materials: (THREE.Material | THREE.Material[])[] = [];
+  // Alpha-cut foliage cards (forest.ts) would draw as solid quads here and
+  // darken the sky between the leaves: they sit out of the normal pass.
+  const skipped: THREE.Object3D[] = [];
   const clear = new THREE.Color();
   const shown = (m: THREE.Material | THREE.Material[]) => Array.isArray(m) ? m.some((x) => x.visible) : m.visible;
   pass._renderOverride = (renderer, material, target, clearColor, clearAlpha) => {
@@ -34,6 +37,10 @@ function normalsByVariant(ssao: SSAOPass): void {
     pass.scene.traverseVisible((object) => {
       const mesh = object as THREE.Mesh;
       if (!mesh.isMesh || !shown(mesh.material)) return;
+      if (mesh.userData.noAO) {
+        skipped.push(mesh);
+        return;
+      }
       const inst = mesh as unknown as THREE.InstancedMesh;
       const morph = mesh.geometry.morphAttributes;
       const key = `${(mesh as THREE.SkinnedMesh).isSkinnedMesh ? 1 : 0}${inst.isInstancedMesh ? `i${inst.instanceColor ? 1 : 0}${inst.morphTexture ? 1 : 0}` : ""}${(mesh as unknown as THREE.BatchedMesh).isBatchedMesh ? "b" : ""}${morph.position?.length ?? 0}${morph.normal ? "n" : ""}${morph.color ? "c" : ""}`;
@@ -52,8 +59,11 @@ function normalsByVariant(ssao: SSAOPass): void {
       renderer.setClearColor(clearColor ?? 0x7777ff);
       renderer.setClearAlpha(clearAlpha ?? 1);
       renderer.clear();
+      for (const object of skipped) object.visible = false;
       renderer.render(pass.scene, pass.camera);
     } finally {
+      for (const object of skipped) object.visible = true;
+      skipped.length = 0;
       for (let i = 0; i < meshes.length; i++) meshes[i].material = materials[i];
       meshes.length = 0;
       materials.length = 0;

@@ -795,6 +795,10 @@
   box-shadow: 0 0 6px rgba(0, 0, 0, 0.45);
 }
 
+.mc-arena-dot[data-arena="forest"] {
+  background: linear-gradient(140deg, #2c4a2e, #c9b98a);
+}
+
 .mc-arena-dot[data-arena="jungle"] {
   background: linear-gradient(140deg, #2f7f3c, #e8c463);
 }
@@ -809,6 +813,12 @@
 
 .mc-arena-dot[data-arena="dusk"] {
   background: linear-gradient(140deg, #12172a, #8a4a1e);
+}
+
+.mc-arena-swatch[data-arena="forest"] {
+  background:
+    linear-gradient(100deg, rgba(255, 236, 190, 0) 40%, rgba(255, 236, 190, 0.35) 50%, rgba(255, 236, 190, 0) 60%),
+    linear-gradient(180deg, #a9bcb4 0%, #4d6b45 38%, #24361f 72%, #4a4130 100%);
 }
 
 .mc-arena-swatch[data-arena="jungle"] {

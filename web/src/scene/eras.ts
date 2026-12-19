@@ -129,7 +129,7 @@ export const ERAS: Record<EraId, EraDefinition> = {
     label: "Age of Kings",
     period: "Medieval - 12th century",
     note: "The original two civilisations: the Ivory Kingdom against the Sun Empire",
-    arena: "jungle",
+    arena: "forest",
     armies: { w: "Ivory Kingdom", b: "Sun Empire" },
     roster: null,
     titles: {},

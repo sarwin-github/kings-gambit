@@ -54,6 +54,9 @@ interface HudProps {
   onTogglePause: () => void;
   onDemoSpeed: (speed: number) => void;
   onDemoLoop: (loop: boolean) => void;
+  /** Whether the showcase camera orbits on its own. */
+  demoOrbit: boolean;
+  onDemoOrbit: () => void;
   onDemoRestart: () => void;
   onToggleCinema: () => void;
 }
@@ -112,6 +115,8 @@ export function Hud({
   onTogglePause,
   onDemoSpeed,
   onDemoLoop,
+  demoOrbit,
+  onDemoOrbit,
   onDemoRestart,
   onToggleCinema,
 }: HudProps) {
@@ -509,6 +514,16 @@ export function Hud({
             aria-pressed={demo.autoRematch}
           >
             <Repeat size={12} /> loop
+          </button>
+          <button
+            type="button"
+            className="mc-chip mc-demo-speed flex items-center gap-1.5"
+            data-active={demoOrbit}
+            onClick={onDemoOrbit}
+            title={demoOrbit ? "Stop the camera spinning (O)" : "Let the camera orbit the board (O)"}
+            aria-pressed={demoOrbit}
+          >
+            <RotateCw size={12} /> orbit
           </button>
           <button
             type="button"

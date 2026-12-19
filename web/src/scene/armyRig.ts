@@ -609,11 +609,28 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       if (!t) tracks.push((t = track(node, times, times.map(() => 0))));
       times.forEach((time, i) => (t!.values[i] += f((2 * Math.PI * time) / duration)));
     };
+    // On the move the arms are thrown, not carried: the stride's shoulder
+    // swing is widened (more again at a run), the arm flares out and rolls as
+    // it comes forward, the elbow folds deeper and bounces at each footfall.
+    const run = walking && duration < 0.8;
+    if (walking)
+      for (const side of ["L", "R"]) {
+        const t = tracks.find((k) => k.name === "Arm" + side + ".rotation[x]");
+        if (!t) continue;
+        const n = t.values.length - 1;
+        let mean = 0;
+        for (let i = 0; i < n; i++) mean += t.values[i] / n;
+        const gain = run ? 2.5 : 2.1;
+        for (let i = 0; i <= n; i++) t.values[i] = mean + (t.values[i] - mean) * gain;
+      }
     for (const [side, s, phase] of [["L", 1, 0], ["R", -1, Math.PI]] as const) {
-      nudge("Arm" + side + ".rotation[z]", (w) => s * (0.13 + 0.035 * Math.sin(w + phase)));
+      nudge("Arm" + side + ".rotation[z]", (w) => s * (0.13 + (walking ? 0.075 : 0.035) * Math.sin(w + phase)));
       nudge("Arm" + side + ".rotation[x]", (w) => -0.08 + (walking ? 0 : 0.06 * Math.sin(w + phase + 0.7)));
-      nudge("Arm" + side + ".rotation[y]", (w) => s * 0.06 * Math.sin(w + phase + 0.3));
-      nudge("Elbow" + side + ".rotation[x]", (w) => 0.07 * Math.sin(w + phase + 1.4));
+      nudge("Arm" + side + ".rotation[y]", (w) => s * (walking ? 0.13 : 0.06) * Math.sin(w + phase + 0.3));
+      nudge("Elbow" + side + ".rotation[x]", (w) =>
+        walking
+          ? (run ? -0.32 : -0.14) + 0.1 * Math.sin(w + phase + 1.4) + 0.05 * Math.sin(2 * w + phase)
+          : 0.07 * Math.sin(w + phase + 1.4));
     }
     if (walking) {
       // A loping gait: shoulders roll against the hips, the head steadies.
@@ -657,10 +674,11 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
         const swing = at(arm, i - lag) - mean;
         // The forearm folds in as the arm swings forward and opens as it
         // swings back; the claw lags further and drags behind the motion.
-        elbow.values[i] += -0.55 * swing;
-        const drag = (at(arm, i - 2 * lag) - at(arm, i)) * (walking ? 1.1 : 1.6);
-        wristX.values[i] += 0.12 + drag;
-        wristZ.values[i] += s * (0.05 + 0.04 * Math.sin((2 * Math.PI * i) / n + (s > 0 ? 0 : Math.PI)));
+        elbow.values[i] += (walking ? -0.7 : -0.55) * swing;
+        const drag = (at(arm, i - 2 * lag) - at(arm, i)) * (walking ? 1.5 : 1.6);
+        wristX.values[i] += 0.12 + T.MathUtils.clamp(drag, -0.6, 0.6);
+        // The claw also rolls and flops sideways with the swing.
+        wristZ.values[i] += s * (0.05 + (walking ? 0.11 : 0.04) * Math.sin((2 * Math.PI * i) / n + (s > 0 ? 0 : Math.PI)));
       }
     }
   }

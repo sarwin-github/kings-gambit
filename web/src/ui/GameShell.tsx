@@ -335,6 +335,7 @@ export function GameShell() {
       engine?.setAttract(false);
       engine?.setInteractive(true);
       engine?.setShowcase(showcase);
+      engine?.setShowcaseOrbit(showcaseOrbitRef.current);
       engine?.setCameraPreset(
         showcase ? "cinematic" : config.mode === "ai" && config.playerColor === "b" ? "black" : "white",
       );
@@ -426,6 +427,20 @@ export function GameShell() {
   }, [controller, endOnline]);
 
   // -------------------------------------------------------- showcase controls
+  // The showcase camera's slow orbit; the viewer's choice is remembered.
+  const [showcaseOrbit, setShowcaseOrbit] = useState(() => {
+    try { return localStorage.getItem("kings-gambit.showcase-orbit") !== "off"; } catch { return true; }
+  });
+  const showcaseOrbitRef = useRef(showcaseOrbit);
+  const handleDemoOrbit = useCallback(() => {
+    audio.blip("press");
+    const on = !showcaseOrbitRef.current;
+    showcaseOrbitRef.current = on;
+    setShowcaseOrbit(on);
+    engineRef.current?.setShowcaseOrbit(on);
+    try { localStorage.setItem("kings-gambit.showcase-orbit", on ? "on" : "off"); } catch { /* Session only. */ }
+  }, []);
+
   const handleTogglePause = useCallback(() => {
     audio.blip("press");
     controller.togglePaused();
@@ -535,6 +550,7 @@ export function GameShell() {
       if (event.key === "f" || event.key === "F") handleFlipCamera();
       if (event.key === "t" || event.key === "T") handleToggleTactical();
       if (event.key === "c" || event.key === "C") setCinema((hidden) => !hidden);
+      if ((event.key === "o" || event.key === "O") && snapshot.mode === "demo") handleDemoOrbit();
       if (event.key === " " && snapshot.mode === "demo") {
         event.preventDefault();
         controller.togglePaused();
@@ -542,7 +558,7 @@ export function GameShell() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [controller, handleFlipCamera, handleToggleTactical, phase, snapshot.mode]);
+  }, [controller, handleDemoOrbit, handleFlipCamera, handleToggleTactical, phase, snapshot.mode]);
 
   const skipIntro = useCallback(() => {
     engineRef.current?.skipIntro();
@@ -650,6 +666,8 @@ export function GameShell() {
             onTogglePause={handleTogglePause}
             onDemoSpeed={handleDemoSpeed}
             onDemoLoop={handleDemoLoop}
+            demoOrbit={showcaseOrbit}
+            onDemoOrbit={handleDemoOrbit}
             onDemoRestart={handleDemoRestart}
             onToggleCinema={() => setCinema(true)}
           />

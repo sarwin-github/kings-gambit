@@ -46,6 +46,9 @@ export class CastleHall {
   private rubbleMaterial: THREE.MeshStandardMaterial | null = null;
   private windowMaterial: THREE.MeshBasicMaterial | null = null;
   private flameMaterials: THREE.MeshBasicMaterial[] = [];
+  /** The paved floor and the stone colonnade: hidden when staged in the woods. */
+  private floor: THREE.Mesh | null = null;
+  private colonnade: THREE.Object3D[] = [];
   private look: ArenaLook = ARENA_LOOKS[DEFAULT_ARENA];
 
   constructor(private quality: QualityPreset, look: ArenaLook = ARENA_LOOKS[DEFAULT_ARENA]) {
@@ -80,7 +83,9 @@ export class CastleHall {
     this.group.add(this.fillLight);
 
     this.buildFloor();
+    const before = this.group.children.length;
     this.buildColonnade();
+    this.colonnade = this.group.children.slice(before);
     this.buildTorches();
     this.applyQuality(quality);
     this.applyArena(look);
@@ -117,6 +122,7 @@ export class CastleHall {
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -0.62;
     floor.receiveShadow = true;
+    this.floor = floor;
     this.group.add(floor);
 
 
@@ -469,7 +475,7 @@ export class CastleHall {
       this.keyLight.shadow.map.dispose();
       this.keyLight.shadow.map = null;
     }
-    for (const shaft of this.shafts) shaft.visible = settings.lightShafts;
+    for (const shaft of this.shafts) shaft.visible = settings.lightShafts && !this.look.wilds;
     this.buildParticles(settings.dustCount, settings.emberCount);
   }
 
@@ -480,6 +486,10 @@ export class CastleHall {
    */
   applyArena(look: ArenaLook): void {
     this.look = look;
+    // In the woods only the dais and its torches remain of the hall.
+    if (this.floor) this.floor.visible = !look.wilds;
+    for (const part of this.colonnade) part.visible = !look.wilds;
+    if (!look.wilds) for (const shaft of this.shafts) shaft.visible = QUALITY_SETTINGS[this.quality].lightShafts;
 
     this.hemi.color.setHex(look.hemi.sky);
     this.hemi.groundColor.setHex(look.hemi.ground);

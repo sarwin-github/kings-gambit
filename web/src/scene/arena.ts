@@ -7,7 +7,7 @@
  * the film grade all move together.
  */
 
-export type ArenaTheme = "dawn" | "frost" | "dusk" | "jungle";
+export type ArenaTheme = "forest" | "dawn" | "frost" | "dusk" | "jungle";
 
 /**
  * Rainforest dressing. Only the jungle map stages it; every other theme carries
@@ -89,6 +89,11 @@ export interface ArenaLook {
   /** Trebuchet, siege tower, ram and catapult. Off where they make no sense. */
   siegeEngines: boolean;
   flora: FloraLook;
+  /**
+   * Staged in the open woods (forest.ts): the hall's paving and stone
+   * colonnade give way to forest floor and trees round the dais.
+   */
+  wilds?: boolean;
 
   // --------------------------------------------------------------- board
   board: { light: number; dark: number; base: number; border: number; trim: number };
@@ -106,6 +111,54 @@ export interface ArenaLook {
 }
 
 export const ARENA_LOOKS: Record<ArenaTheme, ArenaLook> = {
+  /**
+   * Old-growth woodland: the dais stands in a clearing among oaks and
+   * spruces, morning sun slanting through the canopy into a soft green mist.
+   * Natural, low-contrast light, so both armies read in their true colours.
+   */
+  forest: {
+    id: "forest",
+    label: "Wildwood",
+    note: "Old-growth forest clearing — oaks and spruce, mossy ground, morning mist",
+    exposure: 0.98,
+    background: 0x9fb2a8,
+    fog: { color: 0x9cae9f, density: 0.019 },
+    environment: {
+      top: 0x8fb0b8,
+      bottom: 0x3f4a2c,
+      glow: 0xe8d2a0,
+      warm: 0xffe9c4,
+      cool: 0x8aa892,
+      intensity: 0.82,
+    },
+    hemi: { sky: 0xb4cdd0, ground: 0x3d3b27, intensity: 0.95 },
+    keyLight: { color: 0xffe6b8, intensity: 2.35, position: [-9, 15, 6] },
+    fill: { color: 0x86a585, intensity: 0.6, position: [9, 6, -8] },
+    lamp: { color: 0xfff0d8, intensity: 0.3 },
+    torch: { intensity: 0.35, flame: 0.6 },
+    stone: { floor: 0x7d7a68, dais: 0x8a8672, pillar: 0x7c7b69, wall: 0x575c4c, rubble: 0x66695a },
+    window: { color: 0xfff0c0, opacity: 0 },
+    shaft: { color: 0xffefc4, opacity: 0 },
+    dust: { color: 0xfff0c8, opacity: 0.26 },
+    sky: { zenith: 0x7fa6bc, horizon: 0xcbd5c2, ember: 0xa3b490 },
+    // The ridges are unfogged and near black: lifted this far they read as
+    // far hills lost in the mist rather than dark holes in the canopy.
+    ridge: [16, 18, 10],
+    ground: 0x4a4130,
+    fire: 0.25,
+    smoke: { color: 0x9aa39a, opacity: 0.1 },
+    ash: { color: 0xfff0c0, opacity: 0.18 },
+    troops: { ivory: 0x6b7a72, obsidian: 0x5a4a3e, emissive: 0.08 },
+    birds: 0x2b2a28,
+    siegeEngines: false,
+    flora: NO_FLORA,
+    wilds: true,
+    board: { light: 0xebe6d8, dark: 0x3a4a3a, base: 0x4a4234, border: 0xab915e, trim: 0x8d6c36 },
+    bloom: { strength: 0.22, threshold: 0.92, radius: 0.6 },
+    grade: { vignette: 0.6, grain: 0.03, lift: 0.014, strength: 0.75 },
+    screenVignette: 0.26,
+  },
+
   /**
    * Sun Temple in the rainforest: high tropical sun, jade canopy and gilded
    * limestone. The cool green surround is the complement of the Sun Empire's
@@ -286,6 +339,6 @@ export const ARENA_LOOKS: Record<ArenaTheme, ArenaLook> = {
   },
 };
 
-export const ARENA_ORDER: ArenaTheme[] = ["jungle", "dawn", "frost", "dusk"];
+export const ARENA_ORDER: ArenaTheme[] = ["forest", "jungle", "dawn", "frost", "dusk"];
 
-export const DEFAULT_ARENA: ArenaTheme = "jungle";
+export const DEFAULT_ARENA: ArenaTheme = "forest";

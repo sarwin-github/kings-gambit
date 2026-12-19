@@ -9,6 +9,7 @@ import { ARENA_LOOKS, DEFAULT_ARENA } from "./arena";
 import { DEFAULT_ERA, ERAS, rosterCoverage, type EraId, assetBase } from "./eras";
 import { Battlefield } from "./battlefield";
 import { JungleOverlay } from "./jungle";
+import { ForestOverlay } from "./forest";
 import { BOARD_TOP, BoardView, type HighlightKind, TILE, squareToWorld, worldToSquare } from "./board";
 import { CastleHall, buildEnvironmentMap, disposeEnvironment } from "./environment";
 import { EffectsSystem, ShakeSystem } from "./effects";
@@ -387,6 +388,7 @@ export class SceneEngine {
   private battlefield: Battlefield;
   /** Rainforest dressing — only staged by the Sun Temple map. */
   private jungle: JungleOverlay;
+  private forest: ForestOverlay;
   private board = new BoardView();
   private blood = new CaptureBlood();
   private effects = new EffectsSystem();
@@ -425,6 +427,13 @@ export class SceneEngine {
   private postfx: PostFX;
 
   private pieces = new Map<SquareId, PieceView>();
+  /**
+   * Bumped by every board rebuild. A move animation that was in flight when
+   * the board was rebuilt checks it after each await and stops: the rebuild
+   * already placed every piece from the game state, so the stale animation
+   * must not write its old figures back over the new ones.
+   */
+  private boardGeneration = 0;
   private captured: PieceView[] = [];
   /**
    * Figures mid-move. They are removed from `pieces` for the duration of the
@@ -531,6 +540,8 @@ export class SceneEngine {
   /** Computer-vs-computer showcase: slow auto orbit + cinematic grade. */
   private showcase = false;
   private showcaseOrbitSpeed = 0.32;
+  /** The viewer can switch the showcase's slow orbit off (HUD, or O). */
+  private showcaseOrbit = true;
   /** Elapsed time of the last manual camera drag (auto orbit yields to it). */
   private lastManualCameraAt = -999;
   private introPlaying = false;
@@ -633,6 +644,8 @@ export class SceneEngine {
     this.scene.add(this.battlefield.group);
     this.jungle = new JungleOverlay(preset, look);
     this.scene.add(this.jungle.group);
+    this.forest = new ForestOverlay(preset, look);
+    this.scene.add(this.forest.group);
     this.scene.add(this.board.group);
     this.board.applyArena(look);
     this.scene.add(this.effects.group,this.blood.group);
@@ -1339,6 +1352,7 @@ export class SceneEngine {
     this.hall.update(delta);
     this.battlefield.update(delta, this.camera);
     this.jungle.update(delta, this.camera);
+    this.forest.update(delta, this.camera);
     this.board.update(delta);
     this.effects.update(sim, delta);
     this.blood.update(sim);
@@ -1371,7 +1385,7 @@ export class SceneEngine {
     // Auto orbit for the attract loop and the showcase, but never fight the
     // hand on the mouse: a drag suspends it for a few seconds.
     const orbitIdle = this.elapsed - this.lastManualCameraAt > 3.2;
-    this.controls.autoRotate = !this.tactical && (this.attract || (this.showcase && orbitIdle));
+    this.controls.autoRotate = !this.tactical && (this.attract || (this.showcase && this.showcaseOrbit && orbitIdle));
     this.controls.autoRotateSpeed = this.attract ? 0.45 : this.showcaseOrbitSpeed;
     this.controls.update();
 
@@ -1503,8 +1517,14 @@ export class SceneEngine {
     // the selection there makes a player's in-progress move silently vanish
     // and turns their destination tap into a brand new selection.
     const keepSelected = this.selected;
+    this.boardGeneration += 1;
     for (const piece of this.pieces.values()) piece.dispose();
     for (const piece of this.captured) piece.dispose();
+    // Figures mid-move (the attacker and its dying victim) are on neither
+    // list: left alone they stayed in the scene for good, dead pieces still
+    // standing on the board after a rebuild during a capture.
+    for (const piece of this.motion) piece.dispose();
+    this.motion.clear();
     this.pieces.clear();
     this.captured = [];
     this.selected = null;
@@ -1549,30 +1569,14 @@ export class SceneEngine {
     }
   }
 
-  private trayPosition(color: Faction, index: number): THREE.Vector3 {
-    const column = Math.floor(index / 8);
-    const row = index % 8;
-    const side = color === "b" ? 1 : -1;
-    const x = side * (TILE * 4 + 0.95 + column * 0.62);
-    const z = -TILE * 3.2 + row * 0.92;
-    return new THREE.Vector3(x, 0, z);
-  }
-
+  /**
+   * The fallen are gone once their death has played: the body has already
+   * burned away or sunk into the board, so the figure is released rather
+   * than stood back up beside the board (the Spoils panel keeps the count).
+   */
   private async sendToTray(piece: PieceView): Promise<void> {
     this.motion.delete(piece);
-    const index = this.captured.filter((entry) => entry.color === piece.color).length;
-    this.captured.push(piece);
-    // The fallen figure stands back up once it reaches the tray.
-    piece.resetPose();
-    const destination = this.trayPosition(piece.color, index);
-    piece.container.scale.setScalar(0.55);
-    piece.container.position.copy(destination);
-    piece.setOpacity(0);
-    await this.tweens.to({
-      duration: 0.5,
-      easing: Ease.outCubic,
-      onUpdate: (t) => piece.setOpacity(t * 0.95),
-    });
+    piece.dispose();
   }
 
   // ---------------------------------------------------------------- animation
@@ -1580,6 +1584,8 @@ export class SceneEngine {
   private async animateMove(event: MoveEvent): Promise<void> {
     const piece = this.pieces.get(event.from);
     if (!piece) return;
+    const generation = this.boardGeneration;
+    const stale = (): boolean => generation !== this.boardGeneration;
 
     this.clearSelection();
     this.board.clearHighlights();
@@ -1697,9 +1703,11 @@ export class SceneEngine {
         this.strikeImpact(strikeSquare, 0.8);
         await this.crumble(victim, approach);
       }
+      if (stale()) return;
       void this.sendToTray(victim);
     } else {
       if (piece !== this.droppedPiece) await this.glide(piece, from, to, event.kind === "n");
+      if (stale()) return;
       audio.play("place", 0.55);
     }
 
@@ -1721,6 +1729,7 @@ export class SceneEngine {
         // The tower walks its own path after the king has taken its square, so
         // castling reads as two moves rather than one synchronised slide.
         await this.glide(rook, squareToWorld(event.rook.from), squareToWorld(event.rook.to), false);
+        if (stale()) return;
         this.motion.delete(rook);
         this.pieces.set(event.rook.to, rook);
         audio.play("place", 0.4);
@@ -3610,7 +3619,7 @@ export class SceneEngine {
    * has to be lit by the same key, fill and torches it had a moment ago.
    */
   private strikeWorld(): void {
-    for (const group of [this.hall.group, this.battlefield.group, this.jungle.group]) {
+    for (const group of [this.hall.group, this.battlefield.group, this.jungle.group, this.forest.group]) {
       for (const child of group.children) {
         if ((child as THREE.Light).isLight || !child.visible) continue;
         child.visible = false;
@@ -4245,6 +4254,7 @@ export class SceneEngine {
     this.hall.applyArena(look);
     this.battlefield.applyArena(look);
     this.jungle.applyArena(look);
+    this.forest.applyArena(look);
     this.board.applyArena(look);
     this.postfx.setGrade(look.grade);
     this.postfx.setBloom(look.bloom);
@@ -4295,6 +4305,7 @@ export class SceneEngine {
     this.hall.applyQuality(preset);
     this.battlefield.applyQuality(preset);
     this.jungle.applyQuality(preset);
+    this.forest.applyQuality(preset);
     this.postfx.setPreset(preset);
     this.impact.configure(settings.captureParticles, settings.bloom);
     setPieceGlowGain(this.postfx.enabled ? POST_GLOW_GAIN : 1);
@@ -4346,6 +4357,12 @@ export class SceneEngine {
    * Showcase presentation for computer-vs-computer demos: cinematic grading and
    * a slow orbit, while the viewer keeps full control of the camera.
    */
+  /** Lets the showcase camera orbit on its own, or holds it where it is. */
+  setShowcaseOrbit(on: boolean): void {
+    this.showcaseOrbit = on;
+    if (!on) this.controls.autoRotate = false;
+  }
+
   setShowcase(active: boolean, orbitSpeed = 0.32): void {
     if (this.showcase === active && this.showcaseOrbitSpeed === orbitSpeed) return;
     this.showcase = active;
@@ -4703,6 +4720,7 @@ export class SceneEngine {
     this.hall.dispose();
     this.battlefield.dispose();
     this.jungle.dispose();
+    this.forest.dispose();
     this.factory.dispose();
     // The env map was never freed on teardown, only on arena swap.
     disposeEnvironment(this.scene.environment);
