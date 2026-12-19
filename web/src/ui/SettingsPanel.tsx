@@ -11,6 +11,8 @@ export interface GameSettings {
   /** Which map the board is staged in. */
   arena: ArenaTheme;
   captureCinematics: boolean;
+  /** During a capture the camera pushes in 80% on the attacker. Off by default. */
+  killZoom: boolean;
   rotateBoard: boolean;
   /** Floating rank crests over every figure. */
   rankBadges: boolean;
@@ -173,6 +175,12 @@ export function SettingsPanel({
           note="Camera punch, strike, sparks and crumble — under 1.5s"
           value={settings.captureCinematics}
           onChange={(value) => onChange({ ...settings, captureCinematics: value })}
+        />
+        <Toggle
+          label="Zoom in on the kill"
+          note="The camera pushes 80% closer on the attacker while it strikes"
+          value={settings.killZoom}
+          onChange={(value) => onChange({ ...settings, killZoom: value })}
         />
         <Toggle
           label="Swing camera between turns"

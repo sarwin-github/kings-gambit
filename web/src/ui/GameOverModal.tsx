@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { Check, Copy, Eye, Home, Maximize2, Minimize2, Swords } from "lucide-react";
+import { Check, Copy, Eye, History, Home, Maximize2, Minimize2, Swords } from "lucide-react";
 
 import type { EndReason, Faction, GameResult } from "../core/types";
 import { Crest } from "./Heraldry";
@@ -14,6 +14,8 @@ interface GameOverModalProps {
   online?: boolean;
   onRematch: () => void;
   onMenu: () => void;
+  /** Watch the game again from the first move. */
+  onReplay?: () => void;
 }
 
 const REASON_COPY: Record<EndReason, string> = {
@@ -60,7 +62,7 @@ async function writeClipboard(text: string): Promise<boolean> {
 /** Compact bar buttons: the shared mc-btn look at a smaller footprint. */
 const BAR_BUTTON_STYLE = { padding: "0.5rem 0.75rem", fontSize: "0.7rem" } as const;
 
-export function GameOverModal({ result, pgn, playerColor, versusComputer, online = false, onRematch, onMenu }: GameOverModalProps) {
+export function GameOverModal({ result, pgn, playerColor, versusComputer, online = false, onRematch, onMenu, onReplay }: GameOverModalProps) {
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
   // The card can be folded into a docked bar so the final position stays
   // visible and the camera stays usable. A new game unmounts this component,
@@ -187,6 +189,19 @@ export function GameOverModal({ result, pgn, playerColor, versusComputer, online
               <Home size={14} aria-hidden="true" />
               <span className="hidden min-[1360px]:inline">Great hall</span>
             </button>
+            {onReplay ? (
+              <button
+                type="button"
+                className="mc-btn flex items-center justify-center gap-1.5"
+                style={BAR_BUTTON_STYLE}
+                onClick={onReplay}
+                aria-label="Watch replay"
+                title="Watch replay"
+              >
+                <History size={14} aria-hidden="true" />
+                <span className="hidden min-[1360px]:inline">Replay</span>
+              </button>
+            ) : null}
             <button
               type="button"
               className="mc-btn flex items-center justify-center gap-1.5"
@@ -281,6 +296,11 @@ export function GameOverModal({ result, pgn, playerColor, versusComputer, online
             <button type="button" className="mc-btn flex items-center justify-center gap-2" onClick={minimize}>
               <Eye size={15} aria-hidden="true" /> View board
             </button>
+            {onReplay ? (
+              <button type="button" className="mc-btn col-span-2 flex items-center justify-center gap-2" onClick={onReplay}>
+                <History size={15} aria-hidden="true" /> Watch replay
+              </button>
+            ) : null}
           </div>
           <span className="sr-only" role="status" aria-live="polite">
             {copyAnnouncement}

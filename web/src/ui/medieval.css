@@ -233,6 +233,15 @@
   }
 }
 
+.mc-chip:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.mc-replay-bar .mc-demo-flag {
+  animation: none;
+}
+
 .mc-cam-menu .mc-chip {
   display: flex;
   align-items: center;

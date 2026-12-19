@@ -112,6 +112,22 @@ export interface GameSnapshot {
   demoRound: number;
   /** Online only: both seats are filled and the relay is accepting moves. */
   networkReady: boolean;
+  /** A finished game can be watched again from the opening. */
+  canReplay: boolean;
+  /** Set while a finished game is being replayed. */
+  replay: ReplayState | null;
+}
+
+/** Playback state of a game replay. */
+export interface ReplayState {
+  /** Moves already shown (0 = the opening position). */
+  ply: number;
+  /** Moves in the whole game. */
+  total: number;
+  /** Advancing on its own, as opposed to held for stepping. */
+  playing: boolean;
+  /** Playback rate: the pause between moves and the animations both scale. */
+  speed: number;
 }
 
 /** Everything the renderer needs to animate one played move. */

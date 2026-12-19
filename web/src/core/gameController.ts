@@ -16,6 +16,7 @@ import {
   type LedgerMove,
   type MoveEvent,
   type PieceKind,
+  type ReplayState,
   type SquareId,
   PIECE_VALUE,
 } from "./types";
@@ -52,6 +53,20 @@ interface ControllerEvents {
   gameover: GameResult;
   reset: StartOptions;
   illegal: { from: SquareId; to: SquareId };
+  /** The position changed without a move to animate (replay seek): redraw it. */
+  jump: number;
+}
+
+/** Pause between replayed moves at 1x, before the speed is applied. */
+const REPLAY_GAP_MS = 700;
+
+interface Replay extends ReplayState {
+  /** Position the game started from. */
+  startFen: string;
+  /** Every move of the finished game, in order. */
+  moves: { from: SquareId; to: SquareId; promotion?: string }[];
+  /** The finished game, restored when the replay ends. */
+  finished: Chess;
 }
 
 const CLOCK_TICK_MS = 100;
@@ -97,6 +112,12 @@ export class GameController extends Emitter<ControllerEvents> {
   private result: GameResult | null = null;
   private thinking = false;
   private busy = false;
+  /** Where the current game began (a staged FEN or the standard opening). */
+  private startFen = new Chess().fen();
+  private replay: Replay | null = null;
+  /** Bumped by every replay seek or exit: a running playback loop stops. */
+  private replayToken = 0;
+  private replayLooping = false;
   private snapshot: GameSnapshot = this.buildSnapshot();
 
   /** The renderer registers an async animator; moves wait for it to finish. */
@@ -225,6 +246,8 @@ export class GameController extends Emitter<ControllerEvents> {
 
   start(options: StartOptions): void {
     this.generation += 1;
+    this.replay = null;
+    this.replayToken += 1;
     this.ai.cancel();
     this.clearRematchTimer();
     this.releasePause();
@@ -240,6 +263,7 @@ export class GameController extends Emitter<ControllerEvents> {
         this.chess = new Chess();
       }
     }
+    this.startFen = this.chess.fen();
     this.status = "playing";
     this.result = null;
     this.thinking = false;
@@ -264,6 +288,8 @@ export class GameController extends Emitter<ControllerEvents> {
 
   stop(): void {
     this.generation += 1;
+    this.replay = null;
+    this.replayToken += 1;
     this.ai.cancel();
     this.clearRematchTimer();
     this.stopClock();
@@ -402,10 +428,12 @@ export class GameController extends Emitter<ControllerEvents> {
       // `busy` stays true - the game is then permanently unresponsive with no
       // error anywhere. Bounding it means a broken animation costs a dropped
       // flourish, never the turn.
-      const finished = await withWatchdog(this.animator(event), ANIMATION_WATCHDOG_MS, () => {
+      // A slowed replay plays its animations longer: widen the ceiling with it.
+      const ceiling = ANIMATION_WATCHDOG_MS / Math.min(1, this.replay?.speed ?? 1);
+      const finished = await withWatchdog(this.animator(event), ceiling, () => {
         this.animationTimeouts += 1;
         console.warn(
-          `[game] animator exceeded ${ANIMATION_WATCHDOG_MS}ms on ${event.san} - releasing the turn`,
+          `[game] animator exceeded ${ceiling}ms on ${event.san} - releasing the turn`,
         );
       });
       if (!finished) {
@@ -420,8 +448,165 @@ export class GameController extends Emitter<ControllerEvents> {
     this.busy = false;
     this.publish();
 
+    // A replay only re-shows the game: it never ends it again or asks the
+    // engine for a reply.
+    if (this.replay) return;
     if (this.checkEnd()) return;
     void this.maybeRunEngine();
+  }
+
+  // ------------------------------------------------------------------ replay
+
+  /**
+   * Watch the finished game again from its first move. The board goes back to
+   * the opening and every move is played through the animator, battles and
+   * all; the result stands throughout and is restored by exitReplay().
+   */
+  startReplay(): boolean {
+    if (!this.canReplay()) return false;
+    this.generation += 1;
+    this.ai.cancel();
+    this.clearRematchTimer();
+    const moves = (this.chess.history({ verbose: true }) as Move[]).map((move) => ({
+      from: move.from,
+      to: move.to,
+      promotion: move.promotion,
+    }));
+    this.replay = {
+      startFen: this.startFen,
+      moves,
+      finished: this.chess,
+      ply: 0,
+      total: moves.length,
+      playing: true,
+      speed: 1,
+    };
+    this.seek(0);
+    void this.runReplay();
+    return true;
+  }
+
+  /** Leaves the replay and puts the final position of the game back. */
+  exitReplay(): void {
+    const replay = this.replay;
+    if (!replay) return;
+    this.generation += 1;
+    this.replayToken += 1;
+    this.chess = replay.finished;
+    this.replay = null;
+    this.busy = false;
+    this.emit("jump", this.chess.history().length);
+    this.publish();
+    this.scheduleDemoRematch();
+  }
+
+  setReplayPlaying(playing: boolean): void {
+    const replay = this.replay;
+    if (!replay || replay.playing === playing) return;
+    replay.playing = playing;
+    // Play from the end starts the game over.
+    if (playing && replay.ply >= replay.total && !this.busy) this.seek(0);
+    this.publish();
+    if (playing) void this.runReplay();
+  }
+
+  setReplaySpeed(speed: number): void {
+    if (!this.replay) return;
+    this.replay.speed = clamp(speed, 0.25, 4);
+    this.publish();
+  }
+
+  /** One move forward, animated. Holds playback. */
+  async replayStepForward(): Promise<void> {
+    const replay = this.replay;
+    if (!replay || this.busy || replay.ply >= replay.total) return;
+    replay.playing = false;
+    this.replayToken += 1;
+    await this.replayNext();
+  }
+
+  /** One move back (shown at once). Holds playback. */
+  replayStepBack(): void {
+    if (!this.replay) return;
+    this.replay.playing = false;
+    this.replaySeek(this.replay.ply - 1);
+  }
+
+  /** Jump to the position after `ply` moves, without animating. */
+  replaySeek(ply: number): void {
+    const replay = this.replay;
+    if (!replay || this.busy) return;
+    this.seek(clamp(Math.round(ply), 0, replay.total));
+    if (replay.playing) void this.runReplay();
+  }
+
+  private canReplay(): boolean {
+    return (
+      this.status === "over" &&
+      !this.replay &&
+      !this.busy &&
+      // The relay owns an online game's moves: nothing is re-sent, but keep
+      // the seat's board in step with the server.
+      this.options.mode !== "online" &&
+      this.chess.history().length > 0
+    );
+  }
+
+  private seek(ply: number): void {
+    const replay = this.replay;
+    if (!replay) return;
+    this.replayToken += 1;
+    const chess = new Chess(replay.startFen);
+    for (let i = 0; i < ply; i++) chess.move(replay.moves[i]);
+    this.chess = chess;
+    replay.ply = ply;
+    this.busy = false;
+    this.emit("jump", ply);
+    this.publish();
+  }
+
+  private async replayNext(): Promise<void> {
+    const replay = this.replay;
+    if (!replay || replay.ply >= replay.total) return;
+    let move: Move;
+    try {
+      move = this.chess.move(replay.moves[replay.ply]) as Move;
+    } catch (error) {
+      console.warn("[game] replay move rejected", error);
+      return;
+    }
+    replay.ply += 1;
+    await this.commit(move);
+  }
+
+  private async runReplay(): Promise<void> {
+    if (this.replayLooping) return;
+    this.replayLooping = true;
+    try {
+      for (;;) {
+        const replay = this.replay;
+        if (!replay || !replay.playing || replay.ply >= replay.total) break;
+        const token = this.replayToken;
+        await wait(clamp(REPLAY_GAP_MS / replay.speed, 120, 3000));
+        // A seek, step or exit during the pause takes over.
+        if (token !== this.replayToken || this.replay !== replay || !replay.playing) break;
+        // A stepped move still animating finishes first.
+        while (this.busy && token === this.replayToken) await wait(100);
+        if (token !== this.replayToken || !replay.playing) break;
+        await this.replayNext();
+        if (token !== this.replayToken) break;
+      }
+    } finally {
+      this.replayLooping = false;
+    }
+    const replay = this.replay;
+    if (replay && replay.playing && replay.ply >= replay.total) {
+      replay.playing = false;
+      this.publish();
+    } else if (replay?.playing && !this.busy) {
+      // Interrupted by a seek while playing: carry on from the new position.
+      void this.runReplay();
+    }
   }
 
   private buildCapture(move: Move): MoveEvent["capture"] {
@@ -511,6 +696,7 @@ export class GameController extends Emitter<ControllerEvents> {
 
   /** Undo one ply (hotseat) or a full move pair (vs computer). */
   undo(): boolean {
+    if (this.replay) return false;
     if (this.status === "over") {
       this.status = "playing";
       this.result = null;
@@ -682,11 +868,16 @@ export class GameController extends Emitter<ControllerEvents> {
         !this.busy &&
         this.options.mode !== "attract" &&
         this.options.mode !== "demo" &&
-        this.options.mode !== "online",
+        this.options.mode !== "online" &&
+        !this.replay,
       demo: this.options.mode === "demo" ? { ...(this.options.demo ?? DEFAULT_DEMO) } : null,
       paused: this.paused,
       demoRound: this.demoRound,
       networkReady: this.networkReady,
+      canReplay: this.canReplay(),
+      replay: this.replay
+        ? { ply: this.replay.ply, total: this.replay.total, playing: this.replay.playing, speed: this.replay.speed }
+        : null,
     };
   }
 

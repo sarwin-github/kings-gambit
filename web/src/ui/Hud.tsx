@@ -20,6 +20,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  History,
 } from "lucide-react";
 
 import type { GameSnapshot, LedgerMove, PieceKind } from "../core/types";
@@ -58,6 +59,8 @@ interface HudProps {
   demoOrbit: boolean;
   onDemoOrbit: () => void;
   onDemoRestart: () => void;
+  /** Watch the finished game again (shown once a game is over). */
+  onReplay?: () => void;
   onToggleCinema: () => void;
 }
 
@@ -118,6 +121,7 @@ export function Hud({
   demoOrbit,
   onDemoOrbit,
   onDemoRestart,
+  onReplay,
   onToggleCinema,
 }: HudProps) {
   const [chronicleOpen, setChronicleOpen] = useState(false);
@@ -228,7 +232,9 @@ export function Hud({
           <Crest faction={snapshot.turn} size={26} active />
           <div>
             <p className="mc-display text-[0.58rem] tracking-[0.3em] text-[#a89268]">
-              {demo
+              {snapshot.replay
+                ? `Replay · move ${snapshot.replay.ply} of ${snapshot.replay.total}`
+                : demo
                 ? `Showcase · duel ${snapshot.demoRound}`
                 : snapshot.status === "over"
                   ? "Battle ended"
@@ -237,7 +243,7 @@ export function Hud({
                     : "To move"}
             </p>
             <p className="mc-display text-sm text-[#f2e2bd]">
-              {snapshot.status === "over"
+              {snapshot.status === "over" && !snapshot.replay
                 ? "—"
                 : snapshot.thinking
                   ? "Thinking…"
@@ -474,7 +480,7 @@ export function Hud({
 
       {/* Showcase transport — small, centred at the foot of the screen so it
           never covers a rank of the board. */}
-      {demo ? (
+      {demo && !snapshot.replay ? (
         <div className="mc-demo-bar pointer-events-auto">
           <button
             type="button"
@@ -533,6 +539,16 @@ export function Hud({
           >
             <RotateCw size={12} /> new duel
           </button>
+          {snapshot.canReplay && onReplay ? (
+            <button
+              type="button"
+              className="mc-chip mc-demo-speed flex items-center gap-1.5"
+              onClick={onReplay}
+              title="Watch this duel again, move by move"
+            >
+              <History size={12} /> replay
+            </button>
+          ) : null}
 
           <div className="mc-demo-sep hidden sm:block" />
 

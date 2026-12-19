@@ -16,6 +16,7 @@ import { OnlineBridge } from "../net/onlineBridge";
 import type { ConnectionStatus } from "../net/onlineClient";
 import { normaliseRoomCode } from "../net/protocol";
 import { OnlineLobby, type OnlineSession } from "./OnlineLobby";
+import { ReplayBar } from "./ReplayBar";
 import { SettingsPanel, type GameSettings } from "./SettingsPanel";
 import { useGameSnapshot } from "./useGameSnapshot";
 import "./medieval.css";
@@ -56,6 +57,9 @@ export function GameShell() {
     // The era names its battleground; an explicit ?arena= still wins.
     arena: review.arena ?? ERAS[review.era ?? DEFAULT_ERA].arena,
     captureCinematics: true,
+    killZoom: (() => {
+      try { return localStorage.getItem("kings-gambit.kill-zoom") === "on"; } catch { return false; }
+    })(),
     rotateBoard: true,
     rankBadges: true,
     brightness: (() => {
@@ -70,6 +74,9 @@ export function GameShell() {
   useEffect(() => {
     try { localStorage.setItem("kings-gambit.brightness", String(settings.brightness)); } catch { /* Session only. */ }
   }, [settings.brightness]);
+  useEffect(() => {
+    try { localStorage.setItem("kings-gambit.kill-zoom", settings.killZoom ? "on" : "off"); } catch { /* Session only. */ }
+  }, [settings.killZoom]);
 
   /**
    * The era the mounted engine was built with. Era changes the piece roster,
@@ -234,6 +241,7 @@ export function GameShell() {
     engine.setUserQualityPin(qualityPinned);
     engine.setArena(settings.arena);
     engine.setCaptureCinematics(settings.captureCinematics);
+    engine.setKillZoom(settings.killZoom);
     engine.setRotateBoard(settings.rotateBoard);
     engine.setRankBadges(settings.rankBadges);
     engine.setBrightness(settings.brightness / 100);
@@ -515,6 +523,34 @@ export function GameShell() {
     engineRef.current?.setCameraPreset(preset);
   }, []);
 
+  // ------------------------------------------------------------------ replay
+  const replaySpeed = snapshot.replay?.speed ?? 1;
+  useEffect(() => {
+    engineRef.current?.setPlaybackRate(replaySpeed);
+  }, [replaySpeed]);
+
+  const handleReplayStart = useCallback(() => {
+    if (!controller.startReplay()) return;
+    audio.blip("press");
+    const view = controller.getSnapshot();
+    engineRef.current?.resetView(view.mode === "ai" && view.playerColor === "b" ? "black" : "white");
+  }, [controller]);
+  const handleReplayExit = useCallback(() => {
+    audio.blip("press");
+    controller.exitReplay();
+  }, [controller]);
+  const handleReplayPlay = useCallback((playing: boolean) => {
+    audio.blip("press");
+    controller.setReplayPlaying(playing);
+  }, [controller]);
+  const handleReplaySpeed = useCallback((speed: number) => {
+    audio.blip("press");
+    controller.setReplaySpeed(speed);
+  }, [controller]);
+  const handleReplayBack = useCallback(() => controller.replayStepBack(), [controller]);
+  const handleReplayForward = useCallback(() => void controller.replayStepForward(), [controller]);
+  const handleReplaySeek = useCallback((ply: number) => controller.replaySeek(ply), [controller]);
+
   const handleResetView = useCallback((side: "white" | "black") => {
     audio.blip("press");
     engineRef.current?.resetView(side);
@@ -551,6 +587,18 @@ export function GameShell() {
       if (event.key === "t" || event.key === "T") handleToggleTactical();
       if (event.key === "c" || event.key === "C") setCinema((hidden) => !hidden);
       if ((event.key === "o" || event.key === "O") && snapshot.mode === "demo") handleDemoOrbit();
+      const replay = controller.getSnapshot().replay;
+      if (replay) {
+        if (event.key === " ") {
+          event.preventDefault();
+          controller.setReplayPlaying(!replay.playing);
+        } else if (event.key === "ArrowLeft") controller.replayStepBack();
+        else if (event.key === "ArrowRight") void controller.replayStepForward();
+        else if (event.key === "Home") controller.replaySeek(0);
+        else if (event.key === "End") controller.replaySeek(replay.total);
+        else if (event.key === "Escape") controller.exitReplay();
+        return;
+      }
       if (event.key === " " && snapshot.mode === "demo") {
         event.preventDefault();
         controller.togglePaused();
@@ -669,7 +717,20 @@ export function GameShell() {
             demoOrbit={showcaseOrbit}
             onDemoOrbit={handleDemoOrbit}
             onDemoRestart={handleDemoRestart}
+            onReplay={handleReplayStart}
             onToggleCinema={() => setCinema(true)}
+          />
+        ) : null}
+
+        {phase === "playing" && !cinema && snapshot.replay ? (
+          <ReplayBar
+            snapshot={snapshot}
+            onPlay={handleReplayPlay}
+            onStepBack={handleReplayBack}
+            onStepForward={handleReplayForward}
+            onSeek={handleReplaySeek}
+            onSpeed={handleReplaySpeed}
+            onExit={handleReplayExit}
           />
         ) : null}
 
@@ -716,7 +777,7 @@ export function GameShell() {
           />
         ) : null}
 
-        {phase === "playing" && !cinema && snapshot.status === "over" && snapshot.result && !snapshot.demo?.autoRematch ? (
+        {phase === "playing" && !cinema && snapshot.status === "over" && snapshot.result && !snapshot.replay && !snapshot.demo?.autoRematch ? (
           <GameOverModal
             result={snapshot.result}
             pgn={snapshot.pgn}
@@ -725,6 +786,7 @@ export function GameShell() {
             online={online !== null}
             onRematch={handleRematch}
             onMenu={returnToMenu}
+            onReplay={snapshot.canReplay ? handleReplayStart : undefined}
           />
         ) : null}
 

@@ -98,6 +98,10 @@ const TACTICAL_SHOT: CameraShot = {
 };
 const TACTICAL_FOV = 28;
 const DEFAULT_FOV = 46;
+/** Kill zoom: how far in the camera pushes on the attacker (0.8 = 80%). */
+const KILL_ZOOM = 0.8;
+/** ...but never nearer than this many figure heights. */
+const KILL_ZOOM_MIN = 1.4;
 
 /**
  * The aspect every CAMERA_SHOT above was composed against. Narrower viewports
@@ -434,6 +438,16 @@ export class SceneEngine {
    * must not write its old figures back over the new ones.
    */
   private boardGeneration = 0;
+  /** Replay speed: every animation, tween and effect runs this much faster. */
+  private playbackRate = 1;
+  /**
+   * Kill zoom (a setting, off by default): through a capture the camera
+   * pushes 80% of the way in on the attacker and eases back out after.
+   * Applied for the draw only, so the orbit controls never see it.
+   */
+  private killZoomEnabled = false;
+  private killZoom = { piece: null as PieceView | null, amount: 0, target: 0, height: 1.2 };
+  private zoomSaved = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), active: false };
   private captured: PieceView[] = [];
   /**
    * Figures mid-move. They are removed from `pieces` for the duration of the
@@ -681,6 +695,12 @@ export class SceneEngine {
     this.controller.setAnimator((event) => this.animateMove(event));
     this.controller.on("state", (snapshot) => this.onState(snapshot));
     this.controller.on("reset", () => { this.blood.clear(); this.rebuildPieces(); });
+    // A replay seek: the position changed with no move to animate.
+    this.controller.on("jump", () => {
+      this.killZoom.target = 0;
+      this.postfx.setCinematic(false);
+      this.resync();
+    });
     this.controller.on("illegal", ({ from }) => this.rejectMove(from));
     this.controller.on("gameover", () => void this.playEndCinematic());
     this.handleResize();
@@ -1345,7 +1365,7 @@ export class SceneEngine {
     // Hit-stop (impactFx): on the frame a kill lands the fight itself all but
     // stops for a beat - figures, tweens, debris - while the camera, the hall
     // and the flashes keep wall time.
-    const sim = delta * this.impact.clock(delta);
+    const sim = delta * this.impact.clock(delta) * this.playbackRate;
     this.beat?.advance(sim);
 
     this.tweens.update(sim);
@@ -1388,6 +1408,7 @@ export class SceneEngine {
     this.controls.autoRotate = !this.tactical && (this.attract || (this.showcase && this.showcaseOrbit && orbitIdle));
     this.controls.autoRotateSpeed = this.attract ? 0.45 : this.showcaseOrbitSpeed;
     this.controls.update();
+    this.applyKillZoom(delta);
 
     // At board distance a figure is ~150 px tall: its full sculpt (100-200k
     // triangles, drawn twice with the shadow pass) bought nothing but lag on
@@ -1426,6 +1447,13 @@ export class SceneEngine {
       this.camera.updateProjectionMatrix();
     }
     this.camera.position.sub(this.shake.offset);
+    if (this.zoomSaved.active) {
+      this.camera.position.copy(this.zoomSaved.position);
+      this.camera.quaternion.copy(this.zoomSaved.quaternion);
+      this.zoomSaved.active = false;
+      // Picking between frames reads the matrix: put the player's view back.
+      this.camera.updateMatrixWorld();
+    }
 
     if (this.review.probe) {
       this.probeFrameTimes.push(rawFrameMs);
@@ -1650,10 +1678,12 @@ export class SceneEngine {
           // tween that never completes costs a cut-short flourish measured in
           // the beat's own budget, and the turn loop keeps its own ceiling as a
           // second line of defence.
-          const budget = spec ? spec.budget * 1000 : 6000;
+          // A slowed replay stretches the beat: give it the time it needs.
+          const budget = (spec ? spec.budget * 1000 : 6000) / Math.min(1, this.playbackRate);
           this.lastBeatBudgetMs = budget;
           const beatStartedAt = performance.now();
           const army = this.lineup?.[piece.color];
+          if (this.killZoomEnabled) this.beginKillZoom(piece);
           const performance$ = (army ? army === "wizards" || army === "robots" || (army === "templars" && (piece.kind === "b" || piece.kind === "n")) || (army === "monsters" && piece.kind !== "p" && piece.kind !== "q") : RANGED_KINDS.includes(piece.kind))
             ? // The casters kill at range; everyone else walks into the blow.
               this.playSpellCinematic(piece, victim, from, to, strikeSquare)
@@ -1691,6 +1721,7 @@ export class SceneEngine {
           if (!victim.isSlain) await this.crumble(victim, from);
         } finally {
           // A beat cut short never leaves the condemned trembling.
+          this.killZoom.target = 0;
           this.impact.release();
           this.stopRumble();
           beat?.abort();
@@ -4331,6 +4362,54 @@ export class SceneEngine {
 
   setCaptureCinematics(enabled: boolean): void {
     this.captureCinematics = enabled;
+  }
+
+  /** Kill zoom on/off (Settings). Off leaves the capture camera as it was. */
+  setKillZoom(enabled: boolean): void {
+    this.killZoomEnabled = enabled;
+    if (!enabled) this.killZoom.target = 0;
+  }
+
+  /** Replay speed for every animation (1 = as authored). */
+  setPlaybackRate(rate: number): void {
+    this.playbackRate = Math.min(4, Math.max(0.25, Number.isFinite(rate) ? rate : 1));
+  }
+
+  private beginKillZoom(piece: PieceView): void {
+    const box = new THREE.Box3().setFromObject(piece.visual);
+    const height = box.isEmpty() ? 1.2 : box.max.y - box.min.y;
+    this.killZoom.piece = piece;
+    this.killZoom.height = THREE.MathUtils.clamp(height, 0.6, 3);
+    this.killZoom.target = 1;
+  }
+
+  /**
+   * Pushes the camera in on the attacker for this frame: 80% of the way from
+   * where the player left it, never closer than a figure-and-a-half, looking
+   * at the figure's chest. Eased in and out; restored after the draw.
+   */
+  private applyKillZoom(delta: number): void {
+    const zoom = this.killZoom;
+    const rate = zoom.target > zoom.amount ? 3.4 : 2.2;
+    zoom.amount += (zoom.target - zoom.amount) * (1 - Math.exp(-delta * rate));
+    if (zoom.target === 0 && zoom.amount < 0.002) {
+      zoom.amount = 0;
+      zoom.piece = null;
+    }
+    const piece = zoom.piece;
+    if (!piece || zoom.amount <= 0 || this.tactical || !piece.container.parent) return;
+    const eased = zoom.amount * zoom.amount * (3 - 2 * zoom.amount);
+    const focus = piece.container.position.clone();
+    focus.y += zoom.height * 0.55;
+    const eye = this.camera.position;
+    this.zoomSaved.position.copy(eye);
+    this.zoomSaved.quaternion.copy(this.camera.quaternion);
+    this.zoomSaved.active = true;
+    const away = eye.clone().sub(focus);
+    const distance = away.length();
+    const close = Math.max(KILL_ZOOM_MIN * zoom.height, distance * (1 - KILL_ZOOM));
+    if (distance > 1e-3) eye.copy(focus).addScaledVector(away.normalize(), distance + (close - distance) * eased);
+    this.camera.lookAt(this.controls.target.clone().lerp(focus, eased));
   }
 
   setRotateBoard(enabled: boolean): void {
