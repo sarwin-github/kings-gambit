@@ -13,8 +13,11 @@ import { templar } from "./templar";
 import { KNIGHT_SPEAR } from "./templarArms";
 import { bakeOcclusion } from "./anatomy/occlusion";
 import { bakeEdges } from "./anatomy/edges";
-import { bakeHide } from "./anatomy/hide";
-import { machinedSurfaces } from "./anatomy/machined";
+import { bakeHide, paintOf } from "./anatomy/hide";
+import { machinedSurfaces, mapHull } from "./anatomy/machined";
+import { supportGrip } from "./anatomy/supportGrip";
+import { coreFlame } from "./anatomy/coreFlame";
+import { GUN_PITCH, stockPad, supportHold, twoHanded } from "./robotWeapon";
 import { tuckUnderCloak } from "./anatomy/cloak";
 import { floorLengthRobe } from "./anatomy/robeHem";
 import { wizardSleeves } from "./anatomy/sleeves";
@@ -33,7 +36,7 @@ import { loinclothFollowsThighs } from "./anatomy/loinStride";
 import { gradeWizards } from "./anatomy/gradeWizards";
 import { finishWizard } from "./anatomy/wizardFinish";
 import { gradeTemplars } from "./anatomy/gradeTemplars";
-import { gradeMonsters } from "./anatomy/gradeMonsters";
+import { gradeMonsters, TONE } from "./anatomy/gradeMonsters";
 import { wingDeathTracks } from "./anatomy/monsterWings";
 import { LADY_SKIN } from "./anatomy/ladyBodice";
 import { lightCandle } from "./anatomy/candle";
@@ -72,7 +75,7 @@ export function figure(
     // rivets can take a firmer bump without reading as matted fur.
     bumpScale: beast ? 0.0021 : bot ? 0.0009 : fitted ? 0.00075 : 0.0018,
     envMapIntensity: knight ? 1 : 1.3,
-    metalness: beast ? 0.018 : fitted ? 0.83 : 1,
+    metalness: beast ? 0.018 : bot ? 0.78 : fitted ? 0.83 : 1,
   });
   const parts: T.BufferGeometry[] = [];
   let holding = false;
@@ -136,13 +139,19 @@ export function figure(
           right ? 0.213 : 0.231,
         );
       }
+      const weaponUV = g.getAttribute("weaponUV");
       const mailUV = g.getAttribute("mailUV");
-      if (mailUV) {
+      if (weaponUV) {
+        g.setAttribute("uv",weaponUV);
+        g.deleteAttribute("weaponUV");
+      } else if (mailUV) {
         g.setAttribute("uv", mailUV);
         g.deleteAttribute("mailUV");
-      } else finishPlate(g, color);
+      } else if (bot && color !== 0x00deff && color !== 0xff9c32) mapHull(g);
+      else finishPlate(g, color);
     }
     const c = new T.Color(color);
+    const wear = g.getAttribute("weaponWear");
     const rgb = new Float32Array(g.getAttribute("position").count * 3);
     // Bake a subtle underside shade into the vertex colors, without a shadow pass.
     const normals = g.getAttribute("normal");
@@ -208,22 +217,25 @@ export function figure(
         shade *= foldLight(g, i);
       // Cloth built with its own fold shading (anatomy/drape).
       if (drapeShade) shade *= drapeShade.getX(i);
-      rgb[i * 3] = c.r * shade;
-      rgb[i * 3 + 1] = c.g * shade;
-      rgb[i * 3 + 2] = c.b * shade;
+      const polish = wear?.getX(i) ?? 0;
+      rgb[i * 3] = (c.r + polish*0.54) * shade;
+      rgb[i * 3 + 1] = (c.g + polish*0.61) * shade;
+      rgb[i * 3 + 2] = (c.b + polish*0.68) * shade;
     }
+    g.deleteAttribute("weaponWear");
     g.deleteAttribute("cavity");
     g.deleteAttribute("drapeShade");
     g.setAttribute("color", new T.BufferAttribute(rgb, 3));
     g.setAttribute(
       "prop",
       new T.BufferAttribute(
-        new Float32Array(normals.count).fill(holding ? 1 : 0),
+        new Float32Array(normals.count).fill(bot ? g.userData.port ?? 0 : holding ? 1 : 0),
         1,
       ),
     );
     if (knight && (rank === "p" || rank === "r" || rank === "n"))
       g.setAttribute("mantle", new T.Uint8BufferAttribute(new Uint8Array(normals.count).fill(g.userData.mantle ? 1 : 0), 1));
+    if (bot) g.setAttribute("pin", new T.Uint8BufferAttribute(new Uint8Array(normals.count).fill(g.userData.pack ? 1 : 0), 1));
     parts.push(g);
   }
   function joint(name: string, x = 0, y = 0, z = 0) {
@@ -268,6 +280,9 @@ export function figure(
         leg = name.startsWith("Boot");
       const sign = name.endsWith("L") ? 1 : -1;
       const limb = geo.getAttribute("shoulderBlend");
+      const tone = geo.getAttribute("tone");
+      const pack = bot && geo.getAttribute("pin");
+      const gun = bot && arm && geo.getAttribute("prop");
       const stretch = rank === "r" ? 0.19 : bot ? 0.51 : 0.39;
       const width = rank === "q" ? 0.845 : rank === "r" ? 0.97 : 0.91;
       const bite = geo.getAttribute("bite");
@@ -292,7 +307,9 @@ export function figure(
           // The whole head moves as one, jaw included: only the neck stretches.
           const skull =
             name === "Torso"
-              ? T.MathUtils.smoothstep(y, 0.76, 0.83) *
+              ? (tone?.getX(i) === TONE.skin
+                  ? T.MathUtils.smoothstep(y, 0.776, 0.955)
+                  : T.MathUtils.smoothstep(y, 0.76, 0.83)) *
                 (1 - T.MathUtils.smoothstep(Math.abs(px), 0.15, 0.2)) *
                 T.MathUtils.smoothstep(v.getZ(i), -0.17, -0.11) *
                 ape
@@ -315,9 +332,18 @@ export function figure(
               0.09 * skull,
           );
         }
+        // Carry the rigid grip and weapon through the same fit as the wrist.
+        if (gun && gun.getX(i)) {
+          const wrist = 0.378;
+          const reach = 1 - T.MathUtils.smoothstep(wrist,0.35,0.695);
+          v.setXYZ(i,(v.getX(i) + sign*reach*0.026)*width,
+            v.getY(i)+wrist*stretch-0.058*reach,v.getZ(i)+reach*0.068);
+          continue;
+        }
         const h = v.getY(i);
+        const mounted = pack && pack.getX(i);
         const head =
-          name === "Torso" ? T.MathUtils.smoothstep(h, 0.845, 1.045) : 0;
+          name === "Torso" && !mounted ? T.MathUtils.smoothstep(h, 0.845, 1.045) : 0;
         const stride = leg && !beast ? 1 - T.MathUtils.smoothstep(h, 0.02, 0.425) : 0;
         const reach = armWeight * (1 - T.MathUtils.smoothstep(h, 0.35, 0.695));
         const shrink = 1 - head * (bot ? 0.17 : 0.118);
@@ -327,7 +353,7 @@ export function figure(
             width,
           h +
             Math.min(0.45, h) * stretch -
-            Math.max(0, h - 0.87) * (bot ? 0.18 : 0.11) -
+            (mounted ? h - 0.8 : Math.max(0, h - 0.87)) * (bot ? 0.18 : 0.11) -
             0.058 * reach,
           v.getZ(i) * shrink + stride * sign * 0.057 + reach * 0.068,
         );
@@ -398,13 +424,13 @@ export function figure(
     // Use separate cap vertices to keep planar ends from pulling side normals inward.
     const last = (rings.length - 1) * count;
     const firstCap = v.length / 3;
-    if (knight || mage)
+    if (knight || mage || bot)
       v.push(
         ...v.slice(0, 3 * count),
         ...v.slice(3 * last, 3 * (last + count)),
       );
     for (let j = 1; j < count - 1; j++)
-      if (knight || mage)
+      if (knight || mage || bot)
         indices.push(
           firstCap,
           firstCap + j + 1,
@@ -545,8 +571,9 @@ export function figure(
   // stands taller rather than shrinking its head; knights and the Templar
   // rook are deliberately taller than the base height for their kind, and
   // the monster bishop (the stag-horned shaman) towers 30% over its kind.
-  // Whole armies on the board: the monsters 10% smaller, the robots 15% larger.
-  const armySize = beast ? 0.9 : bot ? 1.15 : 1;
+  // Whole armies on the board: the monsters 1% smaller (cut 10%, then grown
+  // back 10%), the robots 15% larger.
+  const armySize = beast ? 0.99 : bot ? 1.15 : 1;
   scene.userData.heightScale =
     (shaped / unstretched) * (rank === "n" ? 1.2 : 1) * (knight && rank === "r" ? 1.15 : 1) * (beast && rank === "b" ? 1.3 : 1) * armySize;
   // The three vertex-colour bakes below only write vertex colours: on the
@@ -554,13 +581,17 @@ export function figure(
   cachedStep(scene, "bakes", () => {
   // Contact shading across separately modelled parts (anatomy/occlusion).
   // Casters' robes hang in deep folds: let their hollows go darker.
-  bakeOcclusion(scene, fitted ? { cell: 0.007, reach: 0.14, strength: 1, floor: 0.24 } : mage ? { strength: 1, floor: 0.18 } : { strength: 0.95, floor: 0.32 });
+  // Robot plates overlap and sit proud of a dark frame: firm contact shadow.
+  // Their weathering reads how far these bakes shaded each vertex.
+  const bare = bot ? paintOf(scene) : undefined;
+  bakeOcclusion(scene, bot ? { cell: 0.008, reach: 0.12, strength: 1.22, floor: 0.2 } : fitted ? { cell: 0.007, reach: 0.14, strength: 1, floor: 0.24 } : mage ? { strength: 1, floor: 0.18 } : { strength: 0.95, floor: 0.32 });
   // Picked-out edges, dark creases and a darker base, like a painted miniature.
   // Monster faces are sculpted from sharp little facets; a full edge lift
   // turns those into bright shards.
-  bakeEdges(scene, fitted ? { edge: 0.75, cavity: 0.98, base: 0.61 } : beast ? { edge: 0.55 } : knight && rank === "q" ? { skin: [LADY_SKIN] } : {});
-  // Countershaded, mottled hides and grimy, panelled hulls (anatomy/hide).
-  if (beast || bot) bakeHide(scene, beast ? "monsters" : "robots");
+  // The robots' darker, dirtier base is part of their weathering (anatomy/hide).
+  bakeEdges(scene, bot ? { edge: 0.72, cavity: 1.05, base: 1 } : fitted ? { edge: 0.75, cavity: 0.98, base: 0.61 } : beast ? { edge: 0.55 } : knight && rank === "q" ? { skin: [LADY_SKIN] } : {});
+  // Countershaded, mottled hides and weathered, panelled hulls (anatomy/hide).
+  if (beast || bot) bakeHide(scene, beast ? "monsters" : "robots", bare);
   });
   // Each army's final colour grade (anatomy/grade*), after every bake.
   if (mage) gradeWizards(scene, rank, side === "w");
@@ -671,6 +702,23 @@ export function figure(
           power.flatMap((s) => [s, s, s]), T.InterpolateDiscrete));
       }
     }
+  }
+  // Two-handed robot guns: the left arm reaches for the foregrip in every
+  // clip (anatomy/supportGrip), its fist already riding the gun.
+  // The chest core's burning ring.
+  if (bot) coreFlame(scene);
+  if (bot && twoHanded(rank)) {
+    // Grip-frame directions in the bind frame of the gun arm (robotWeapon part).
+    const bind = (v: T.Vector3) => v.clone().applyAxisAngle(new T.Vector3(1, 0, 0), GUN_PITCH);
+    supportGrip(scene, [clips.idle, clips.walk, clips.run, clips.attack, clips.death], {
+      forearm: bind(supportHold(rank).forearm),
+      barrel: bind(new T.Vector3(0, 0, 1)),
+      up: bind(new T.Vector3(0, 1, 0)),
+      stock: bind(stockPad(rank)),
+      lob: rank === "q",
+      // The queen's waist is narrower; her chest plates still stand proud.
+      clearance: rank === "q" ? 0.2 : 0.18,
+    });
   }
   return { scene, clips };
 }

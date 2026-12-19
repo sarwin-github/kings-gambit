@@ -4,8 +4,81 @@ import type { Army } from "../core/armies";
 import { heaveClip } from "./boulderThrow";
 import { spikeCallClip, vineCallClip, wallCallClip } from "./summonClips";
 import { CANDLE_CARRY } from "./anatomy/candle";
+import { KNIFE_THROW } from "./robotKnives";
+
+// Match the launch frame to the weapon effect. The legs hold the planted
+// guard while the upper body tracks, fires, and recovers.
+function robotAttack(rank: PieceKind) {
+  if (rank === "n") return knifeThrow();
+  const rack = rank === "r", royal = rank === "q" || rank === "k";
+  const t = [0,0.18,0.31,0.43,0.55,0.66,0.81,1];
+  const tracks: T.KeyframeTrack[] = [];
+  const pose = (path:string, values:number[]) =>
+    tracks.push(new T.NumberKeyframeTrack(path,t,values,T.InterpolateSmooth));
+  pose("Torso.rotation[x]", rack ? [0.42,0.55,0.62,0.54,0.6,0.55,0.52,0.42] : [0.32,0.23,0.3,0.29,0.28,0.28,0.3,0.32]);
+  pose("Torso.rotation[y]", [0.3,0.11,0.04,0.04,0.04,0.04,0.11,0.3]);
+  pose("Head.rotation[y]",[ -0.3,-0.08,0,0,0,0,-0.12,-0.3 ]);
+  pose("Head.rotation[x]",royal ? [-0.19,-0.66,-0.74,-0.46,-0.23,-0.19,-0.19,-0.19] : [-0.19,-0.25,-0.24,-0.24,-0.2,-0.2,-0.19,-0.19]);
+  pose("ArmL.rotation[x]", rack ? [0.22,0.4,0.5,0.48,0.3,0.36,0.34,0.22]
+    : royal ? [0.05,-0.52,-1.36,-1.6,-1.42,-0.9,-0.4,0.05] : [0.05,-0.22,-0.35,-0.33,-0.34,-0.32,-0.2,0.05]);
+  pose("ArmR.rotation[x]", rack ? [0.04,0.35,0.48,0.44,0.39,0.37,0.18,0.04]
+    : royal ? [-0.28,-0.82,-1.55,-1.69,-1.46,-0.96,-0.45,-0.28]
+    : [-0.28,-0.56,-0.65,-0.68,-0.65,-0.68,-0.65,-0.28]);
+  pose("ArmR.rotation[z]",[-0.16,-0.12,-0.07,-0.07,-0.07,-0.07,-0.11,-0.16]);
+  pose("ElbowR.rotation[x]",rack ? [-0.82,-0.91,-0.9,-0.9,-0.9,-0.9,-0.88,-0.82] : [-1.24,-1,-0.81,-0.81,-0.81,-0.81,-0.9,-1.24]);
+  pose("ElbowR.rotation[y]",[0.18,0.26,0.31,0.31,0.31,0.31,0.23,0.18]);
+  pose("ElbowL.rotation[x]",rack ? [-0.56,-0.67,-0.78,-0.74,-0.6,-0.62,-0.57,-0.56]
+    : [-1.81,-1.52,-1.08,-1.05,-1.11,-1.19,-1.56,-1.81]);
+  const clip = new T.AnimationClip("attack",1,tracks);
+  clip.userData = { seconds: royal ? 1.68 : 1.36, impact: 0.31 };
+  return clip;
+}
+
+/**
+ * The robot knight's knife salvo (robotKnives): four throwing knives flung
+ * hand over hand from the fencing stance. The right arm throws overhand, the
+ * left three-quarter side-arm; one arm cocks behind the head while the other
+ * whips through, and the torso coils and uncoils between them so each throw
+ * is driven by the hips and shoulders, not the arm alone. Every release lands
+ * on a key of KNIFE_THROW.releases, and the clip's impact is the last knife
+ * striking home. Starts and ends on the idle guard (armyRig).
+ */
+function knifeThrow() {
+  const [r1, l1, r2, l2] = KNIFE_THROW.releases;
+  // rest | R cock | R1 | L cock | L1 | R cock | R2 | L cock | L2 | follow | settle | rest
+  const t = [0, 0.12, r1, 0.28, l1, 0.4, r2, 0.52, l2, 0.68, 0.84, 1];
+  const tracks: T.KeyframeTrack[] = [];
+  const pose = (path: string, values: number[]) =>
+    tracks.push(new T.NumberKeyframeTrack(path, t, values, T.InterpolateSmooth));
+  // Coil away from each throwing arm, uncoil hard through each release.
+  const torso = [0.3, -0.15, 0.42, 0.72, 0.12, -0.15, 0.42, 0.72, 0.12, -0.02, 0.16, 0.3];
+  pose("Torso.rotation[y]", torso);
+  pose("Torso.rotation[x]", [0.4, 0.28, 0.52, 0.45, 0.52, 0.3, 0.52, 0.45, 0.58, 0.55, 0.47, 0.4]);
+  pose("Torso.rotation[z]", [0, 0.07, -0.06, -0.08, 0.06, 0.07, -0.06, -0.08, 0.06, 0.03, 0.01, 0]);
+  // The eyes stay on the target while the shoulders turn under them.
+  pose("Head.rotation[y]", torso.map((y) => -0.3 - 0.75 * (y - 0.3)));
+  pose("Head.rotation[x]", [-0.19, -0.25, -0.13, -0.25, -0.13, -0.25, -0.13, -0.25, -0.12, -0.15, -0.18, -0.19]);
+  // Right: overhand. Upper arm high and back, forearm folded behind the
+  // head; the elbow leads, then the forearm whips straight at the release.
+  pose("ArmR.rotation[x]", [0.04, -2.75, -2.15, -1.1, -0.7, -2.75, -2.15, -1.1, -0.6, -0.3, -0.05, 0.04]);
+  pose("ArmR.rotation[z]", [-0.37, -0.55, -0.3, -0.25, -0.42, -0.55, -0.3, -0.25, -0.4, -0.4, -0.38, -0.37]);
+  pose("ElbowR.rotation[x]", [-0.82, -1.72, -0.45, -0.35, -0.9, -1.72, -0.45, -0.35, -0.75, -0.82, -0.82, -0.82]);
+  pose("ElbowR.rotation[y]", [0.18, 0.26, 0.31, 0.26, 0.22, 0.26, 0.31, 0.26, 0.22, 0.2, 0.18, 0.18]);
+  // Left: three-quarter side-arm, the arm swung out wide on the cock and
+  // brought across and down through the release.
+  pose("ArmL.rotation[x]", [0.22, -0.3, -1.2, -2.5, -1.85, -0.95, -1.3, -2.5, -1.85, -0.9, 0, 0.22]);
+  pose("ArmL.rotation[z]", [0.37, 0.45, 0.7, 0.88, 0.45, 0.3, 0.7, 0.88, 0.45, 0.3, 0.35, 0.37]);
+  pose("ElbowL.rotation[x]", [-0.56, -0.8, -1.3, -1.75, -0.45, -0.4, -1.3, -1.75, -0.45, -0.45, -0.55, -0.56]);
+  pose("ElbowL.rotation[y]", [0.08, 0.08, 0.14, 0.2, -0.05, 0.02, 0.14, 0.2, -0.05, 0.02, 0.08, 0.08]);
+  const clip = new T.AnimationClip("attack", 1, tracks);
+  // The first three knives land as hits before the killing one.
+  const lands = KNIFE_THROW.releases.map((r) => r + KNIFE_THROW.flight);
+  clip.userData = { seconds: KNIFE_THROW.seconds, impact: KNIFE_THROW.impact, hits: lands.slice(0, -1) };
+  return clip;
+}
 
 export function combatClip(army: Army, rank: PieceKind, impact: number) {
+  if (army === "robots") return robotAttack(rank);
   // The monster rook heaves a boulder overhead and hurls it (boulderThrow).
   if (army === "monsters" && rank === "r") return heaveClip();
   // The rest of the monster court summons from its own square (summonClips):

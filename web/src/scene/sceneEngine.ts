@@ -17,6 +17,9 @@ import { FACTION_ACCENT, PieceFactory, PieceView, setPieceGlowGain, type ClipNam
 
 import { PostFX } from "./postfx";
 import { SpellSparks, windUpBlast, bladeTrail } from "./combatEffects";
+import { robotVolley, atomicCloud } from "./robotVolley";
+import { robotKnives } from "./robotKnives";
+import { robotImpact } from "./robotImpact";
 import { throwSpear, meteorShower, METEOR_DURATION, bloom, flamingArrow, poisonCut, fallingSword, holyLight, venomDrip, venomThroes, toxicPool, flippedSlab, rockfall } from "./royalSpells";
 import { lightningStrike, tomePoint } from "./wizardLightning";
 import { boulderThrow, HEAVE } from "./boulderThrow";
@@ -2302,34 +2305,6 @@ export class SceneEngine {
     });
   }
 
-  private async plasmaBurst(attacker: PieceView, target: THREE.Vector3) {
-    const source = attacker.castOrigin();
-    const axis = target.clone().sub(source);
-    const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.045, 0.045, axis.length(), 10),
-      new THREE.MeshBasicMaterial({ color: armies.robots.flame, transparent: true,
-        blending: THREE.AdditiveBlending, depthWrite: false }),
-    );
-    beam.position.lerpVectors(source, target, 0.5);
-    beam.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis.normalize());
-    this.scene.add(beam);
-    audio.spellCast({pan: this.stereoPan(source), volume: 0.9});
-    try {
-      await this.tweens.to({
-        duration: 0.32, easing: Ease.linear,
-        onUpdate: t => {
-          const pulse = Math.sin(3 * Math.PI * t) ** 2;
-          beam.scale.set(0.4 + pulse, 1, 0.4 + pulse);
-          beam.material.opacity = 0.3 + 0.7 * pulse;
-        },
-      });
-    } finally {
-      this.scene.remove(beam);
-      beam.geometry.dispose();
-      beam.material.dispose();
-    }
-  }
-
   private async playSpellCinematic(
     attacker: PieceView,
     victim: PieceView,
@@ -2381,19 +2356,28 @@ export class SceneEngine {
     const druid = army === "monsters" && attacker.kind === "b";
     const crusher = army === "monsters" && attacker.kind === "k";
     const summoner = hurler || spiker || druid || crusher;
-    if (byHand && !summoner) void this.castWind(attacker, gather);
+    const machine = army === "robots";
+    // The robot knight throws knives on its clip's own beat (robotKnives).
+    const knifer = machine && attacker.kind === "n";
+    const activeBeat = this.beat;
+    if (byHand && !summoner && !machine) void this.castWind(attacker, gather);
     const enchanted = army === "wizards";
     const archer = army === "templars" && attacker.kind === "b";
     const spear = army === "templars" && attacker.kind === "n"
       ? attacker.visual.getObjectByName("WarSpear") as THREE.Mesh | undefined : undefined;
-    if (summoner) { /* no gather: the rock, spikes, vines and walls come on the clip's own beat */ }
+    if (knifer) { /* no gather: the knives leave the fists on the clip's releases */ }
+    else if (machine) {
+      let ready = false;
+      await this.tweens.to({duration:cast?.impact || 0.3, onUpdate:t => {ready = t >= 1;}});
+      if (!ready || this.beat !== activeBeat || victim.isSlain) return;
+    } else if (summoner) { /* no gather: the rock, spikes, vines and walls come on the clip's own beat */ }
     else if (spear) await wait(cast?.impact ?? 0.42);
     else if (archer) await wait(gather);
     // The kneeling king prays rather than gathers; the knight calls lightning without a purple orb.
     else if (enchanted && (attacker.kind === "k" || attacker.kind === "n" || attacker.kind === "p")) await wait(cast?.duration ? cast.impact : gather);
     else await this.gatherSpell(attacker, enchanted && cast?.duration ? cast.impact : gather, spell.orb);
     // ...and throws itself after the bolt as it leaves the staff.
-    if (byHand && !summoner) this.castRelease(attacker, blow);
+    if (byHand && !summoner && !machine) this.castRelease(attacker, blow);
 
     const impact = victimSpot.clone().setY(0.62);
     const shower = enchanted && attacker.kind === "b";
@@ -2402,7 +2386,6 @@ export class SceneEngine {
     const crimson = enchanted && attacker.kind === "n";
     const stomp = enchanted && attacker.kind === "p";
     const rocks = enchanted && attacker.kind === "r";
-    const activeBeat = this.beat;
     const prime = async () => {
       if (this.beat !== activeBeat || victim.isSlain) return false;
       const duration=.47+.08*spell.blast;
@@ -2510,8 +2493,38 @@ export class SceneEngine {
     } else if (flower) {
       audio.spellCast({ pan: this.stereoPan(impact), volume: 0.8 });
       if (!await bloom(this.scene, this.tweens, this.effects, impact, attacker.color === "w",prime)) return;
-    } else if (army === "robots") {
-      await this.plasmaBurst(attacker, impact);
+    } else if (knifer) {
+      // Four knives, hand over hand; the last one takes the square.
+      const hit = await robotKnives(this.scene,this.tweens,this.effects,attacker.visual,
+        attacker.castOrigin(),impact,() => undefined,{
+          clip: cast?.duration,
+          onRelease: at => audio.bladeWhoosh({pan:this.stereoPan(at),volume:0.5,weight:0.12}),
+          onHit: (at,_,killing) => {
+            if (killing) return;
+            audio.impactBoom({pan:this.stereoPan(at),timbre:"steel",volume:0.16});
+            this.shake.add(0.07);
+          },
+        });
+      if (!hit || this.beat !== activeBeat || victim.isSlain) return;
+      this.board.impact(strikeSquare,0x8adcff,0.95);
+      this.robotKill("n",impact,victimSpot,blow);
+    } else if (machine && attacker.kind !== "n") {
+      const rank = attacker.kind;
+      const hit = await robotVolley(this.scene,this.tweens,this.effects,rank,attacker.visual,
+        attacker.castOrigin(),impact,at => {
+          const pan = this.stereoPan(at);
+          if (rank === "p" || rank === "r")
+            audio.impactBoom({pan,timbre:"machine",volume:rank === "p" ? 0.15 : 0.26});
+          else audio.spellCharge({pan,volume:0.52,duration:rank === "b" ? 0.43 : 0.8});
+        });
+      if (!hit || this.beat !== activeBeat || victim.isSlain) return;
+      const nuclear = rank === "q", heavy = nuclear || rank === "k";
+      this.board.impact(strikeSquare,nuclear || rank === "r" ? 0xff913a : 0x8adcff,heavy ? 1.3 : rank === "r" ? 1.15 : 0.95);
+      this.robotKill(rank,impact,victimSpot,blow);
+      if (nuclear) {
+        void atomicCloud(this.scene,this.tweens,victimSpot.clone().setY(BOARD_TOP));
+        void spawnGroundWave(this.scene,this.tweens,victimSpot,{color:0xffb05a,radius:2.25,height:BOARD_TOP+0.03,echo:true});
+      }
     } else if (spell.bolts > 1) {
       // A volley: leaders go first and break on the body, the killing bolt lands
       // behind them and is the one that takes the square.
@@ -2545,7 +2558,7 @@ export class SceneEngine {
       else this.board.impact(strikeSquare, attacker.color === "w" ? 0x8cc6ff : 0xae9cff, 0.9);
       audio.play("capture", holy ? 0.85 : 0.75);
       this.shake.add(holy ? 0.5 : 0.3);
-    } else if (!archer && !spear && !summoner) {
+    } else if (!archer && !spear && !summoner && !machine) {
       if (!flower && !shower && !await prime()) return;
       this.spellBurst(attacker.color,impact,strikeSquare,spell.blast,spell.ring || 1.45);
     }
@@ -3331,6 +3344,14 @@ export class SceneEngine {
    * into a shockwave ring, the tiles jolting out of place, sparks off the stone
    * and a short camera kick.
    */
+  /** A robot's killing blow landing (robotImpact). */
+  private robotKill(rank: PieceKind, at: THREE.Vector3, spot: THREE.Vector3, blow: THREE.Vector3): void {
+    robotImpact({ scene: this.scene, tweens: this.tweens, fx: this.effects, rank, at,
+      ground: spot.clone().setY(BOARD_TOP), blow: blow.clone().setY(0).normalize(),
+      particles: QUALITY_SETTINGS[this.preset].captureParticles,
+      shake: (strength) => this.shake.add(strength), pan: this.stereoPan(at) });
+  }
+
   private strikeImpact(square: SquareId, strength: number): void {
     const settings = QUALITY_SETTINGS[this.preset];
     this.board.impact(square, 0xff7a3a, strength);

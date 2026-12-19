@@ -51,16 +51,23 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
     const scaleY = m.position.y / 0.419;
     const ankleY = beastLeg ? ankleHeight(monsterPawLength(rank)) * scaleY : 0.092;
     const bend = leg ? (beastLeg ? 0.247 * scaleY : m.position.y * 0.56) : m.position.y - (army === "monsters" ? 0.19 : 0.17);
+    // Follow the actual stagger baked into each robot leg (armyFigures).
+    const legPivot = (y: number) => {
+      if (army !== "robots") return new T.Vector3(m.position.x, y, beastLeg ? 0.026 : 0);
+      const stride = (side === "L" ? 1 : -1) * (1 - T.MathUtils.smoothstep(y / scaleY, 0.02, 0.425));
+      const width = rank === "q" ? 0.845 : rank === "r" ? 0.97 : 0.91;
+      return new T.Vector3(m.position.x + stride * 0.042 * width, y, stride * 0.057);
+    };
     const lower =
       arm || leg
         ? bone(
             (arm ? "Elbow" : "Knee") + side,
             top,
-            new T.Vector3(m.position.x, bend, arm ? 0.04 : beastLeg ? 0.026 : 0),
+            arm ? new T.Vector3(m.position.x, bend, 0.04) : legPivot(bend),
           )
         : crown;
     const foot = leg
-      ? bone("Foot" + side, lower, new T.Vector3(m.position.x, ankleY, beastLeg ? -0.006 : 0))
+      ? bone("Foot" + side, lower, army === "robots" ? legPivot(ankleY) : new T.Vector3(m.position.x, ankleY, beastLeg ? -0.006 : 0))
       : null;
     // A monster's claw hangs from its own wrist, so the hand can trail and
     // flop with the swing instead of riding the forearm like a splint.
@@ -79,13 +86,38 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
     const weight = new Float32Array(p.count * 4),
       idx = new Uint16Array(p.count * 4);
     const prop = geo.getAttribute("prop");
-    if (army==="templars" && m.name==="ArmL" && ["p","q","k"].includes(rank)) {
+    // Read tagged vertices in the final bind pose, so a weapon keeps its
+    // effect origin as the armor proportions change.
+    // Ports 7, 8 and 9 (robotWeapon, robots.ts): the support fist's wrist
+    // coupling on the gun, the bare left wrist that reaches for it, and the
+    // gun's butt pad. Port 10 is the chest core's recess (anatomy/coreFlame).
+    if (army === "robots" && (m.name === "Torso" || m.name === "ArmR" || m.name === "ArmL")) {
+      const sockets = new Map<number, T.Box3>();
+      const vertex = new T.Vector3();
+      for (let i=0; i<p.count; i++) {
+        const id = prop.getX(i);
+        if (!id || id === 6 || id > 10) continue;
+        if (!sockets.has(id)) sockets.set(id, new T.Box3());
+        sockets.get(id)!.expandByPoint(vertex.fromBufferAttribute(p,i));
+      }
+      for (const [id,bounds] of sockets) {
+        const marker = new T.Object3D();
+        marker.name = id === 5 ? "Muzzle" : id === 7 ? "SupportGrip" : id === 8 ? "SupportWrist" : id === 9 ? "Stock"
+          : id === 10 ? "Core" : "Rack" + id;
+        marker.userData.size = bounds.getSize(new T.Vector3());
+        const parent = arm ? lower : torso;
+        bounds.getCenter(marker.position).sub(parent.getWorldPosition(vertex));
+        parent.add(marker);
+      }
+    }
+    const sickle = army === "robots" && rank === "n" && m.name === "ArmR";
+    if (sickle || (army==="templars" && m.name==="ArmL" && ["p","q","k"].includes(rank))) {
       // Locate the steel after the grip and plate transforms, before merging the skin.
       const tip = new T.Vector3(), v = new T.Vector3();
       const pivot = lower.getWorldPosition(new T.Vector3());
       let reach = 0;
       for(let i=0;i<p.count;i++){
-        if(!prop.getX(i)) continue;
+        if(!sickle && !prop.getX(i)) continue;
         v.fromBufferAttribute(p,i);
         const distance=v.distanceToSquared(pivot);
         if(distance>reach){reach=distance;tip.copy(v);}
@@ -106,6 +138,14 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
     const helm =
       army === "templars" && (rank === "p" || rank === "r") && m.name === "Torso"
         ? partsAbove(geo, rank === "r" ? 0.935 : 0.975)
+        : null;
+    // A robot's collar, yoke and neck parts straddle the head split: split
+    // per vertex, a head turn twisted them like rubber. Each part moves
+    // rigidly instead, with the head if it sits mostly above the split, with
+    // the chest otherwise.
+    const robotNeck =
+      army === "robots" && m.name === "Torso"
+        ? partsAbove(geo, crown.position.y + waist.y - 0.026, "centre")
         : null;
     // The three wool mantles have sewn borders. Bind those to the same surface
     // as the wool, leaving the neck, cross and shoulder clasps on the torso.
@@ -148,6 +188,7 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       // follows the head, including the chin and the visor hinges.
       if (helmed && m.name === "Torso") mix = T.MathUtils.smoothstep(y, 0.977, 1.011);
       if (helm?.[i]) mix = 1;
+      if (robotNeck) mix = robotNeck[i];
       if (arm && prop?.getX(i)) mix = 1;
       if (beastLeg) mix = 1 - T.MathUtils.smoothstep(y, bend - 0.067 * scaleY, bend + 0.065 * scaleY);
       const toe = foot ? 1 - T.MathUtils.smoothstep(y, ankleY - 0.018, ankleY + 0.051) : 0;
@@ -643,29 +684,32 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
         for (let i = 0; i < t.values.length; i++) t.values[i] *= 0.35;
     // At rest the guard sits lower and leans further in than on the move,
     // the right (leading) foot a half step forward; plant() grounds it.
-    const crouch = (rank === "r" ? 0.17 : 0.24) + (walking ? 0 : 0.06);
+    const crouch = (rank === "r" ? 0.22 : 0.24) + (walking ? 0 : rank === "n" ? 0.29 : 0.23);
     const leg = bones.find((b) => b.name === "BootL")!.position.y - 0.092;
     if (walking) nudge("Hips.position[y]", () => -leg * (1 - Math.cos(crouch)));
-    nudge("Torso.rotation[x]", () => (walking ? 0.13 : 0.19));
-    nudge("Torso.rotation[y]", () => 0.1);
-    nudge("Head.rotation[x]", () => (walking ? 0.05 : -0.01));
-    nudge("Head.rotation[y]", () => -0.08);
+    const lowGuard = rank === "r" || rank === "n";
+    nudge("Torso.rotation[x]", () => (walking ? 0.13 : lowGuard ? 0.42 : 0.32));
+    nudge("Torso.rotation[y]", () => walking ? 0.1 : 0.32);
+    nudge("Head.rotation[x]", () => (walking ? 0.05 : -0.19));
+    nudge("Head.rotation[y]", () => walking ? -0.08 : -0.3);
     // Not mirrored: the right fist leads, high; the left is always held a
     // little lower (less shoulder lift, a shallower elbow fold).
     for (const [side, s, raise, fold, flare, turn, step] of [
-      ["L", 1, walking ? 0.22 : 0.12, walking ? -1.55 : -1.62, 0.02, -0.7, 0.05],
-      ["R", -1, walking ? 0.05 : -0.08, walking ? -1.66 : -1.8, 0.05, -0.08, -0.1],
+      ["L", 1, walking ? 0.22 : 0.05, walking ? -1.55 : -1.81, walking ? 0.02 : 0.21, -0.7, 0.19],
+      ["R", -1, walking ? 0.05 : -0.28, walking ? -1.66 : -1.24, walking ? 0.05 : 0.16, walking ? -0.08 : 0.18, -0.21],
     ] as const) {
       nudge("Boot" + side + ".rotation[x]", () => -crouch + (walking ? 0 : step));
       nudge("Knee" + side + ".rotation[x]", () => 2 * crouch);
-      nudge("Foot" + side + ".rotation[x]", () => -crouch);
-      nudge("Boot" + side + ".rotation[z]", () => s * 0.06);
-      nudge("Foot" + side + ".rotation[z]", () => -s * 0.06);
-      nudge("Arm" + side + ".rotation[x]", () => raise);
-      nudge("Arm" + side + ".rotation[z]", () => s * flare);
-      nudge("Elbow" + side + ".rotation[x]", () => fold);
+      nudge("Foot" + side + ".rotation[x]", () => -crouch - (walking ? 0 : step));
+      const spread = walking ? 0.06 : lowGuard ? 0.24 : 0.19;
+      nudge("Boot" + side + ".rotation[z]", () => s * spread);
+      nudge("Foot" + side + ".rotation[z]", () => -s * spread);
+      const twin = rank === "k";
+      nudge("Arm" + side + ".rotation[x]", () => twin ? -0.14 + s*0.08 : lowGuard ? 0.13 + 0.09*s : raise);
+      nudge("Arm" + side + ".rotation[z]", () => s * (rank === "n" ? 0.37 : rank === "r" ? 0.27 : flare));
+      nudge("Elbow" + side + ".rotation[x]", () => twin ? -1.36 + 0.17*s : lowGuard ? -0.69 + 0.13*s : fold);
       // Swing the forearm in across the body about the upper arm.
-      nudge("Elbow" + side + ".rotation[y]", () => turn);
+      nudge("Elbow" + side + ".rotation[y]", () => twin ? s*0.035 : lowGuard ? s*0.08 : turn);
     }
     if (walking) {
       nudge("Torso.rotation[z]", (w) => 0.05 * Math.sin(w));
@@ -677,7 +721,7 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       }
       return;
     }
-    nudge("Head.rotation[y]", (w) => 0.32 * Math.tanh(3 * Math.sin(w + 0.4)));
+    nudge("Head.rotation[y]", (w) => 0.12 * Math.tanh(3 * Math.sin(w + 0.4)));
     nudge("Head.rotation[x]", (w) => 0.04 * Math.sin(2 * w));
     nudge("Torso.rotation[y]", (w) => 0.07 * Math.sin(w + 1.2));
     nudge("Torso.rotation[x]", (w) => 0.025 * Math.sin(2 * w));
@@ -730,7 +774,9 @@ export function strikeMotion(impact: number) {
 }
 
 /** Vertices of every connected part lying wholly above `floor` (y). */
-function partsAbove(geo: T.BufferGeometry, floor: number) {
+/** Per vertex, 1 where its connected part lies above `floor`: wholly
+ * (by its lowest point), or by its centre (midway up its height). */
+function partsAbove(geo: T.BufferGeometry, floor: number, by: "low" | "centre" = "low") {
   const p = geo.getAttribute("position"), n = p.count, index = geo.index;
   const parent = Int32Array.from({ length: n }, (_, i) => i);
   const find = (i: number): number => {
@@ -747,12 +793,16 @@ function partsAbove(geo: T.BufferGeometry, floor: number) {
       join(index.getX(t), index.getX(t + 2));
     }
   else for (let t = 0; t + 2 < n; t += 3) join(t, t + 1), join(t, t + 2);
-  const low = new Map<number, number>();
+  const low = new Map<number, number>(), high = new Map<number, number>();
   for (let i = 0; i < n; i++) {
     const r = find(i);
     low.set(r, Math.min(low.get(r) ?? Infinity, p.getY(i)));
+    high.set(r, Math.max(high.get(r) ?? -Infinity, p.getY(i)));
   }
   const out = new Uint8Array(n);
-  for (let i = 0; i < n; i++) out[i] = low.get(find(i))! >= floor ? 1 : 0;
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    out[i] = (by === "low" ? low.get(r)! : (low.get(r)! + high.get(r)!) / 2) >= floor ? 1 : 0;
+  }
   return out;
 }
