@@ -97,7 +97,8 @@ export function combatClip(army: Army, rank: PieceKind, impact: number) {
   const flip = army === "monsters" && rank === "p";
   if (!mage && !sword && !hook && !flip) return null;
   // The Templar pawn cuts twice and the queen stabs twice: own clips and timing.
-  if (army === "templars" && (rank === "p" || rank === "q")) return doubleStrike(rank);
+  if (army === "templars" && rank === "p") return pawnCuts();
+  if (army === "templars" && rank === "q") return doubleStrike();
   // Wind up, settle, accelerate into contact, carry through and return to guard.
   const t = [
     0,
@@ -288,57 +289,106 @@ export function combatClip(army: Army, rank: PieceKind, impact: number) {
 }
 
 /**
- * Two blows in one clip. The pawn: a forehand cut across the body, then a
- * backhand back the other way, the weight following each. The queen: two quick
- * dagger thrusts with a short draw back between them. The killing blow is the
- * second; the clip names both (userData, read by PieceView.playAttack) and its
- * own playing length, longer than a single blow's.
+ * The Templar pawn's two cuts (sword in the +X hand, shield on the -X arm,
+ * shield-side foot forward). Every key was solved on the rig for where the
+ * grip and the blade should be, so the cuts pass through a victim standing at
+ * striking distance (sceneEngine reach 0.68). It leaves from and settles back
+ * into the idle guard (armyRig stance), feet planted throughout:
+ * - wind-up: the weight sinks onto the back foot as the chest coils away and
+ *   the sword is cocked back over the shoulder, the blade behind the head;
+ * - drive: the pelvis turns first and the lead foot steps in, the elbow leads
+ *   while the blade still trails;
+ * - cut 1: a descending forehand, arm extended, through the chest at the first
+ *   hit key, the back heel lifting as the weight lands on the lead leg, and on
+ *   through to low on the shield side;
+ * - cut 2: the forearm rolls over and the chest uncoils the other way into a
+ *   rising backhand through the body (the kill), carried up high on the sword
+ *   side, then the blade comes upright and the lead foot steps back to guard.
+ * The hits sit on keys, so the blade trails (bladeTrail) arrive with the edge.
  */
-function doubleStrike(rank: "p" | "q") {
+function pawnCuts() {
+  // guard | lift | cocked | drive | HIT 1 | through | gather | drive | HIT 2 | through | settle | home | guard
+  const times = [0, 0.09, 0.17, 0.22, 0.27, 0.33, 0.4, 0.48, 0.555, 0.62, 0.72, 0.86, 1];
   const tracks: T.KeyframeTrack[] = [];
-  const cut = rank === "p";
-  // rest | wind | drive | HIT 1 | through | gather | drive | HIT 2 | through | hold | return | rest
-  const times = cut
-    ? [0, 0.12, 0.2, 0.27, 0.34, 0.42, 0.5, 0.58, 0.65, 0.74, 0.88, 1]
-    : [0, 0.14, 0.22, 0.28, 0.36, 0.44, 0.52, 0.6, 0.68, 0.8, 0.9, 1];
   const pose = (path: string, values: number[]) =>
     tracks.push(new T.NumberKeyframeTrack(path, times, values, T.InterpolateSmooth));
-  if (cut) {
-    // Sword in the +X hand: up and out on the sword side, across to the shield
-    // side (hit), gathered there, then back across the other way (the kill).
-    pose("Torso.rotation[y]", [0, 0.38, 0.24, -0.34, -0.48, -0.52, -0.44, -0.18, 0.3, 0.36, 0.08, 0]);
-    pose("Torso.rotation[x]", [0, -0.11, -0.06, 0.18, 0.2, 0.12, 0.1, 0.2, 0.18, 0.12, 0.02, 0]);
-    pose("Torso.rotation[z]", [0, -0.09, -0.05, 0.08, 0.1, 0.1, 0.08, 0, -0.08, -0.1, -0.02, 0]);
-    pose("Head.rotation[y]", [0, -0.27, -0.18, 0.3, 0.4, 0.42, 0.38, 0.05, -0.25, -0.3, -0.06, 0]);
-    pose("ArmL.rotation[x]", [0, -0.86, -0.8, -0.52, -0.5, -0.78, -0.72, -0.62, -0.5, -0.42, -0.1, 0]);
-    pose("ArmL.rotation[z]", [0, 0.72, 0.57, 0.04, -0.1, -0.16, -0.12, 0.04, 0.5, 0.68, 0.15, 0]);
-    pose("ElbowL.rotation[x]", [0, 0.14, 0.46, 1.14, 1.4, 1.45, 1.38, 1.12, 0.45, 0.32, 0.15, 0]);
-    pose("ElbowL.rotation[y]", [0, 0.24, 0.12, -0.23, -0.33, -0.36, -0.3, 0, 0.25, 0.3, 0.06, 0]);
-    // The shield arm counters each cut.
-    pose("ArmR.rotation[x]", [0, -0.29, -0.24, 0.12, 0.18, 0.12, 0.08, -0.06, -0.2, -0.22, -0.05, 0]);
-    pose("ArmR.rotation[z]", [0, -0.19, -0.2, -0.24, -0.21, -0.24, -0.22, -0.18, -0.16, -0.15, -0.04, 0]);
-  } else {
-    // Dagger in the +X hand, overhand: raised high, driven down and forward
-    // into the chest, raised again, driven in again and twisted.
-    pose("Torso.rotation[y]", [0, -0.12, -0.08, -0.2, -0.22, -0.1, -0.08, -0.24, -0.28, -0.1, -0.02, 0]);
-    pose("Torso.rotation[x]", [0, -0.08, 0.05, 0.2, 0.2, -0.04, 0.1, 0.26, 0.26, 0.1, 0.02, 0]);
-    pose("Head.rotation[y]", [0, 0.1, 0.08, 0.15, 0.15, 0.1, 0.08, 0.18, 0.2, 0.08, 0.02, 0]);
-    // Raised beside the head (out to the side, clear of the face and veil).
-    pose("ArmL.rotation[x]", [0, -2, -1.4, -0.75, -0.72, -1.9, -1.35, -0.75, -0.72, -0.4, -0.1, 0]);
-    pose("ArmL.rotation[z]", [0, 0.3, 0.1, -0.15, -0.15, 0.28, 0.08, -0.15, -0.15, -0.05, 0, 0]);
-    pose("ElbowL.rotation[x]", [0, 0.6, 1.1, 1.6, 1.55, 0.6, 1.1, 1.65, 1.6, 0.8, 0.2, 0]);
-    pose("ElbowL.rotation[y]", [0, -0.4, -0.35, -0.3, -0.3, -0.4, -0.35, -0.3, -0.35, -0.15, 0, 0]);
-    // The candle stays carried before her (the idle's bend, anatomy/candle),
-    // drawn up and out to her side as each thrust goes in, so the dish never
-    // drops to the hip where the dagger hand drives (without a track the arm
-    // fell back to its bind pose there, the dish beside the dagger's hilt).
-    const { arm, elbow } = CANDLE_CARRY;
-    pose("ArmR.rotation[x]", [arm, arm - 0.04, arm - 0.03, arm - 0.08, arm - 0.08, arm - 0.04, arm - 0.03, arm - 0.08, arm - 0.08, arm - 0.04, arm, arm]);
-    pose("ArmR.rotation[z]", [0, -0.06, -0.05, -0.13, -0.13, -0.07, -0.06, -0.13, -0.13, -0.06, -0.01, 0]);
-    pose("ElbowR.rotation[x]", [elbow, elbow - 0.03, elbow - 0.02, elbow - 0.06, elbow - 0.06, elbow - 0.03, elbow - 0.02, elbow - 0.06, elbow - 0.06, elbow - 0.03, elbow, elbow]);
-  }
+  // Hips and spine: the pelvis turns ahead of the chest, the hips sink into each cut.
+  pose("Hips.position[y]", [-.008, -.014, -.02, -.026, -.036, -.04, -.036, -.038, -.042, -.03, -.022, -.012, -.008]);
+  pose("Hips.rotation[y]", [0, .06, .12, -.1, -.2, -.22, -.16, 0, .14, .16, .06, 0, 0]);
+  pose("Torso.rotation[x]", [.11, .05, -.03, .06, .2, .24, .18, .16, .12, .02, .08, .1, .11]);
+  pose("Torso.rotation[y]", [.14, .28, .43, .32, -.1, -.34, -.46, -.36, -.09, .22, .16, .15, .14]);
+  pose("Torso.rotation[z]", [-.01, -.04, -.07, -.02, .06, .08, .06, .03, -.04, -.06, -.03, -.01, -.01]);
+  // The eyes stay on the victim while the chest turns under them.
+  pose("Head.rotation[y]", [-.08, -.28, -.49, -.16, .36, .62, .68, .42, .01, -.32, -.16, -.09, -.08]);
+  pose("Head.rotation[x]", times.map(() => -0.06));
+  // Sword arm.
+  pose("ArmL.rotation[x]", [-.35, -.71, -.9, -1.14, -1.06, -.87, -1.74, -2.06, -1.4, -1.94, -1.95, -.35, -.35]);
+  pose("ArmL.rotation[y]", [0, -.25, -.36, -.5, -1.23, -1.28, -.89, -1.28, -.06, 0, -.27, 0, 0]);
+  pose("ArmL.rotation[z]", [.2, 1, 1.02, 1.24, 1.13, .65, -.3, -.48, -.27, .12, -.06, .2, .2]);
+  pose("ElbowL.rotation[x]", [-.52, -.92, -1.11, -.22, .94, .96, .79, .55, 1.06, .79, 1.2, -.52, -.52]);
+  pose("ElbowL.rotation[y]", [0, .57, .96, .71, -.82, -.59, -1.4, -1.27, -.14, .01, .44, 0, 0]);
+  pose("ElbowL.rotation[z]", [0, -.92, -.99, -1.31, -1.4, -1.37, -.95, -.24, -.96, -.65, -.12, 0, 0]);
+  // Shield arm: pushed out on the wind-up, drawn aside for the follow-through.
+  pose("ArmR.rotation[x]", [-.35, -.5, -.62, -.5, -.28, -.15, -.15, -.22, -.45, -.5, -.42, -.35, -.35]);
+  pose("ArmR.rotation[z]", [.15, .22, .28, .18, -.12, -.3, -.32, -.2, .15, .22, .17, .15, .15]);
+  pose("ElbowR.rotation[x]", [-.04, -.1, -.12, -.08, -.15, -.25, -.25, -.2, -.1, -.1, -.06, -.04, -.04]);
+  // Legs: the lead (R) foot lifts, steps in a hand's breadth for the first
+  // cut and back at the end; the back heel rises as the weight drives forward.
+  // Each thigh is counter-turned against the pelvis so the feet stay put.
+  const legYaw = [0, -.06, -.12, .1, .2, .22, .16, 0, -.14, -.16, -.06, 0, 0];
+  pose("BootL.rotation[x]", [.05, -.04, -.11, -.1, -.26, -.29, -.14, -.19, -.24, -.18, -.11, -.01, .05]);
+  pose("BootL.rotation[y]", legYaw);
+  pose("BootL.rotation[z]", [.04, .04, .04, .06, .11, .13, .07, .05, .02, .02, .04, .05, .04]);
+  pose("KneeL.rotation[x]", [.2, .38, .5, .55, .95, 1.02, .67, .72, .78, .64, .52, .32, .2]);
+  pose("FootL.rotation[x]", [-.25, -.34, -.39, -.46, -.45, -.44, -.53, -.53, -.54, -.46, -.41, -.32, -.25]);
+  pose("FootL.rotation[y]", [0, 0, -.01, -.01, -.04, -.05, -.01, -.01, -.01, -.01, -.01, 0, 0]);
+  pose("FootL.rotation[z]", [-.04, -.05, -.05, -.05, -.05, -.05, -.05, -.05, -.05, -.05, -.05, -.05, -.04]);
+  pose("BootR.rotation[x]", [-.24, -.3, -.52, -.67, -.52, -.55, -.52, -.54, -.56, -.48, -.59, -.28, -.24]);
+  pose("BootR.rotation[y]", legYaw);
+  pose("BootR.rotation[z]", [-.04, -.06, -.12, .02, .05, .07, .04, -.05, -.13, -.13, -.09, -.05, -.04]);
+  pose("KneeR.rotation[x]", [.36, .49, .92, .96, .48, .54, .5, .59, .68, .52, .87, .45, .36]);
+  pose("FootR.rotation[x]", [-.12, -.2, -.5, -.29, .03, .01, .01, -.06, -.12, -.05, -.29, -.17, -.12]);
+  pose("FootR.rotation[y]", [0, .01, .03, 0, -.01, -.01, -.01, .01, .04, .03, .03, 0, 0]);
+  pose("FootR.rotation[z]", [.04, .04, .05, .05, .05, .06, .05, .04, .04, .04, .04, .04, .04]);
   const clip = new T.AnimationClip("attack", 1, tracks);
-  // The backhand kills as the edge crosses the body, just before its key.
-  clip.userData = { impact: cut ? 0.555 : times[7], hits: [times[3]], seconds: cut ? 1.5 : 1.8 };
+  // The forehand is in the body from 0.26 to 0.28 of the clip and the rising
+  // backhand from 0.54 to 0.555 (measured on the rig against a victim at
+  // striking distance): each hit lands mid-contact.
+  clip.userData = { impact: 0.55, hits: [times[4]], seconds: 1.5 };
+  return clip;
+}
+
+/**
+ * The Templar queen's two blows in one clip: two quick dagger thrusts with a
+ * short draw back between them. The killing blow is the second; the clip names
+ * both (userData, read by PieceView.playAttack) and its own playing length,
+ * longer than a single blow's.
+ */
+function doubleStrike() {
+  const tracks: T.KeyframeTrack[] = [];
+  // rest | wind | drive | HIT 1 | through | gather | drive | HIT 2 | through | hold | return | rest
+  const times = [0, 0.14, 0.22, 0.28, 0.36, 0.44, 0.52, 0.6, 0.68, 0.8, 0.9, 1];
+  const pose = (path: string, values: number[]) =>
+    tracks.push(new T.NumberKeyframeTrack(path, times, values, T.InterpolateSmooth));
+  // Dagger in the +X hand, overhand: raised high, driven down and forward
+  // into the chest, raised again, driven in again and twisted.
+  pose("Torso.rotation[y]", [0, -0.12, -0.08, -0.2, -0.22, -0.1, -0.08, -0.24, -0.28, -0.1, -0.02, 0]);
+  pose("Torso.rotation[x]", [0, -0.08, 0.05, 0.2, 0.2, -0.04, 0.1, 0.26, 0.26, 0.1, 0.02, 0]);
+  pose("Head.rotation[y]", [0, 0.1, 0.08, 0.15, 0.15, 0.1, 0.08, 0.18, 0.2, 0.08, 0.02, 0]);
+  // Raised beside the head (out to the side, clear of the face and veil).
+  pose("ArmL.rotation[x]", [0, -2, -1.4, -0.75, -0.72, -1.9, -1.35, -0.75, -0.72, -0.4, -0.1, 0]);
+  pose("ArmL.rotation[z]", [0, 0.3, 0.1, -0.15, -0.15, 0.28, 0.08, -0.15, -0.15, -0.05, 0, 0]);
+  pose("ElbowL.rotation[x]", [0, 0.6, 1.1, 1.6, 1.55, 0.6, 1.1, 1.65, 1.6, 0.8, 0.2, 0]);
+  pose("ElbowL.rotation[y]", [0, -0.4, -0.35, -0.3, -0.3, -0.4, -0.35, -0.3, -0.35, -0.15, 0, 0]);
+  // The candle stays carried before her (the idle's bend, anatomy/candle),
+  // drawn up and out to her side as each thrust goes in, so the dish never
+  // drops to the hip where the dagger hand drives (without a track the arm
+  // fell back to its bind pose there, the dish beside the dagger's hilt).
+  const { arm, elbow } = CANDLE_CARRY;
+  pose("ArmR.rotation[x]", [arm, arm - 0.04, arm - 0.03, arm - 0.08, arm - 0.08, arm - 0.04, arm - 0.03, arm - 0.08, arm - 0.08, arm - 0.04, arm, arm]);
+  pose("ArmR.rotation[z]", [0, -0.06, -0.05, -0.13, -0.13, -0.07, -0.06, -0.13, -0.13, -0.06, -0.01, 0]);
+  pose("ElbowR.rotation[x]", [elbow, elbow - 0.03, elbow - 0.02, elbow - 0.06, elbow - 0.06, elbow - 0.03, elbow - 0.02, elbow - 0.06, elbow - 0.06, elbow - 0.03, elbow, elbow]);
+  const clip = new T.AnimationClip("attack", 1, tracks);
+  clip.userData = { impact: times[7], hits: [times[3]], seconds: 1.8 };
   return clip;
 }

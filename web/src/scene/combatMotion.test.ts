@@ -33,7 +33,39 @@ it.each(["k"] as const)(
   },
 );
 
-it.each(["p", "q"] as const)(
+it("cocks the Templar pawn's sword back, then cuts twice through the body, the second one the kill", () => {
+  const { scene, clips } = figure("templars", "b", "p");
+  const { impact, hits, seconds } = clips.attack.userData as { impact: number; hits: number[]; seconds: number };
+  expect(hits).toHaveLength(1);
+  expect(hits[0]).toBeLessThan(impact - 0.2);
+  expect(seconds).toBeGreaterThan(1.2);
+  const mixer = new AnimationMixer(scene);
+  mixer.clipAction(clips.attack).play();
+  const tip = scene.getObjectByName("BladeTip")!;
+  const blade = (t: number) => {
+    mixer.setTime(t);
+    return [tip.parent!.getWorldPosition(new Vector3()), tip.getWorldPosition(new Vector3())];
+  };
+  const rest = blade(0)[1];
+  // The wind-up carries the point back behind the shoulder.
+  expect(Math.min(...[0.1, 0.14, 0.17, 0.2].map((t) => blade(t)[1].z))).toBeLessThan(rest.z - 0.4);
+  // At each hit the edge is in the body of a victim at striking distance
+  // (sceneEngine reach 0.68 rig units), not short of it or past it.
+  for (const contact of [hits[0], impact]) {
+    const [grip, point] = blade(contact);
+    let inside = 0;
+    for (let i = 0; i <= 10; i++) {
+      const p = grip.clone().lerp(point, i / 10);
+      if (Math.hypot(p.x, p.z - 0.68) < 0.2 && p.y > 0.3 && p.y < 1.15) inside++;
+    }
+    expect(inside).toBeGreaterThanOrEqual(2);
+  }
+  // Between the cuts the blade is carried well away and comes in again.
+  expect(blade((hits[0] + impact) / 2)[1].distanceTo(blade(impact)[1])).toBeGreaterThan(0.2);
+  expect(blade(0.999)[1].distanceTo(rest)).toBeLessThan(0.02);
+}, 30000);
+
+it.each(["q"] as const)(
   "lands the Templar %s's two blows forward at the body, the second one the kill",
   (rank) => {
     const { scene, clips } = figure("templars", "b", rank);
