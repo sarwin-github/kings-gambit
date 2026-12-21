@@ -2,6 +2,7 @@ import * as T from "three";
 import { fieldstone } from "./stone";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { isRealm, type ArenaLook, type RealmId } from "./arena";
+import { buildSwampKraken, prepareSwampKraken } from "./swampKraken";
 
 type XYZ = [number,number,number];
 const V = (x:number,y:number,z:number) => new T.Vector3(x,y,z);
@@ -59,6 +60,7 @@ export class RealmOverlay {
 class RealmScene {
   readonly group = new T.Group();
   private ticks: ((time:number)=>void)[] = [];
+  private disposers: (()=>void)[] = [];
   private sectors: { group:T.Group; x:number; z:number }[] = [];
   private time = 0;
 
@@ -98,6 +100,8 @@ class RealmScene {
       }
     });
     resources.forEach(r=>r.dispose());
+    this.disposers.forEach(d=>d());
+    this.disposers = [];
     this.group.clear();
     this.ticks = [];
     this.sectors = [];
@@ -582,12 +586,7 @@ class RealmScene {
       }
     }
     if(id==="marsh"){
-      for(let j=0;j<2;j++){
-        for(let k=0;k<5;k++){
-          add(new T.TorusGeometry(1.2+k*.28,.017,4,48).rotateX(Math.PI/2)
-            .scale(1,.5,.64).translate(0,floor+.012,j?6.38:-6.38),0x407471);
-        }
-      }
+      // The krakens' own ripples ring them now (swampKraken.ts), so no fixed rings.
       // Arching marsh leaves, grouped at the waterline and shaded along the fold.
       const leaves:number[]=[], leafColors:number[]=[];
       for(let i=0;i<95;i++){
@@ -692,38 +691,15 @@ class RealmScene {
         this.ticks.push(t=>{mist.position.x=Math.sin(t*.19+i)*1.25});
 
       }
+      yield* prepareSwampKraken();
       for(const side of [-1,1]){
         sector(0,side*6.38,side>0?Math.PI:0,false);
-        const stakes=group;
-        const creature=new T.Group();
-        stakes.add(creature);
-        group=creature;
-        orb(0,-.23,0,1.15,.77,.72,0x151d1c);
-        for(let i=-4;i<=4;i++){
-          const x=i*.21;
-          rod([x,.07,0],[x*1.42,.92-Math.abs(x)*.6,-.4],.15,0x303933,.006);
-        }
+        // A kraken lurks in the water on each side (swampKraken.ts animates its arms).
+        const kraken=buildSwampKraken({waterY:floor,seed:side>0?7:3});
+        group.add(kraken.root);
+        this.ticks.push(kraken.tick);
+        this.disposers.push(kraken.dispose);
         for(const d of [-1,1]){
-          for(let j=0;j<3;j++){
-            const x=d*(.22+j*.15),y=.19-j*.058,z=.627-.012*j;
-            orb(x,y,z,.055,.037,.042,0xffc048,bright);
-            sprite(x,y,z+.055,.34,.24,0xff711e,.78);
-          }
-          for(let j=0;j<3;j++){
-            const x=d*(.56+j*.42);
-            const curve=new T.CatmullRomCurve3([V(x,-.62,0),V(x*1.34,.33-j*.12,.08),
-              V(x*1.31,.78+j*.15,-.24),V(x*1.12,.99+j*.1,-.19)]);
-            const tube=new T.TubeGeometry(curve,14,.135,7);
-            const pos=tube.attributes.position;
-            for(let k=0;k<pos.count;k++){
-              const t=Math.floor(k/8)/14,center=curve.getPointAt(t);
-              const v=new T.Vector3().fromBufferAttribute(pos,k).lerp(center,t*t*.965);
-              pos.setXYZ(k,v.x,v.y,v.z);
-            }
-            add(tube,0x1a302b);
-          }
-          flush();
-          group=stakes;
           for(let k=0;k<5;k++){
             const x=d*(3+rand()*1.9),z=rand()-.54;
             rod([x,floor,z],[x+.2,.74,z],.057,0x463729);
@@ -733,9 +709,7 @@ class RealmScene {
             }
           }
           flush();
-          group=creature;
         }
-        this.ticks.push(t=>{creature.position.y=.048*Math.sin(1.4*t+side)});
       }
       sector(0,0,0,false);
       for(let i=0;i<48;i++){

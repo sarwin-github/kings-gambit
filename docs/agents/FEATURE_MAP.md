@@ -111,7 +111,7 @@ Every figure is built in code (no model files for the four armies). One unit is 
 | `dusk` | Siege at Dusk | `look.siegeEngines`: `Battlefield.showSiege` |
 | `machine` | Machine Ruins | Wrecks, sentries and riveted steel tiles |
 | `arcane` | Rune Hall | Torchlit castle and rune-inlaid stone tiles |
-| `marsh` | Hollow Mire | Swamp creatures, drifting water and wet slate tiles |
+| `marsh` | Hollow Mire | A kraken each side of the board (`scene/swampKraken.ts`: six CPU-animated suckered arms that probe, curl and dive, a half-sunk mantle with blinking eyes, ripples where the arms break the water), drifting water and wet slate tiles |
 
 Settings and the camera menu expose all eight battlegrounds. The four era cards are hidden. The last three maps use `RealmOverlay` and load local textures from `public/realms`. Board materials follow the selected battleground independently of the armies.
 
