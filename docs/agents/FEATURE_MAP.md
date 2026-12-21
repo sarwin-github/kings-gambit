@@ -96,7 +96,7 @@ Every figure is built in code (no model files for the four armies). One unit is 
 | --- | --- |
 | `idle`, `walk`, `run` | `bindArmy` → `cycle()` in `scene/armyRig.ts`, sampling `scene/periodMotion.json`. Templars use `armoredStride` for breathing, weapon carry and two-link steps driven by `setMarchProgress`. Their pawns have a 1.10 height multiplier. Other motion includes `prowl` (monsters), `ape` (monster rook), `servo` (robots), follow-through on elbows and wrists in `loose()` |
 | `attack` | `combatClip` in `scene/combatMotion.ts`; monster knight, bishop and king in `scene/summonClips.ts`; otherwise `strikeMotion` in `scene/armyFigures.ts` |
-| `death` | `scene/armyFigures.ts`, `scene/lastStand.ts` (pose), `scene/armyDeath.ts` (removal), `scene/hellHands.ts` (the hands that drag a wizard into the pit) |
+| `death` | `scene/armyFigures.ts`, `scene/lastStand.ts` (pose), `scene/armyDeath.ts` (removal), `scene/hellHands.ts` (the arms that grab a wizard's limbs and haul it into the pit, hand over hand) |
 
 ## Maps
 

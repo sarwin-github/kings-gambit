@@ -5,7 +5,7 @@ import type { EffectsSystem } from "./effects";
 import { Ease, type TweenManager } from "./tween";
 import { audio } from "../audio/audioManager";
 import { radialTexture, smokeTexture } from "./textures";
-import { hellHands, wizardPull, WIZARD_DROP } from "./hellHands";
+import { hellHands, wizardPull, wizardThrash, WIZARD_DROP } from "./hellHands";
 
 const sat = (x:number) => T.MathUtils.clamp(x,0,1);
 const ramp = (t:number,a:number,b:number) => T.MathUtils.smoothstep(t,a,b);
@@ -329,7 +329,7 @@ function underworld(root:T.Group,ticks:Tick[]){
 
 // All distances here are board units. The moving sparks and fireball fit
 // inside a square even when surrounded by other pieces.
-export function deathDetails(root:T.Group, army:Army, ticks:Tick[]){
+export function deathDetails(root:T.Group, army:Army, ticks:Tick[], figure?:T.Object3D){
   const textures:T.Texture[]=[];
   const soft=radialTexture("rgba(255,255,255,1)","rgba(255,255,255,0)");
   textures.push(soft);
@@ -380,7 +380,7 @@ export function deathDetails(root:T.Group, army:Army, ticks:Tick[]){
     underworld(root,ticks);
     // Clawed hands reach up out of the pit and drag the body under.
     root.userData.focus=new T.Vector3();
-    hellHands(root,ticks,root.userData.focus);
+    hellHands(root,ticks,root.userData.focus,figure);
     // Soot and heat rolling up off the lip while the pit is open.
     const smoke=smokeTexture();textures.push(smoke);
     for(let i=0;i<10;i++){
@@ -481,7 +481,7 @@ export async function finishArmyDeath(piece:PieceView, army:Army, tweens:TweenMa
   root.name="ArmyDeath";
   piece.container.add(root);
   const robot=army==="robots", monster=army==="monsters";
-  const textures=deathDetails(root,army,ticks);
+  const textures=deathDetails(root,army,ticks,piece.visual);
   const origin=piece.container.position.clone();
   let impact=false;
   try {
@@ -505,10 +505,13 @@ export async function finishArmyDeath(piece:PieceView, army:Army, tweens:TweenMa
         if(torso&&root.userData.focus) root.worldToLocal(torso.getWorldPosition(root.userData.focus));
         const pull=wizardPull(t);
         if(pull>.09) piece.setAirborne(true);
-        piece.runtime.rotation.y=1.85*pull;
+        // Wrenched side to side and pitched toward the pit on every heave,
+        // turning a little as it goes, rather than draining down in a spin.
+        const thrash=wizardThrash(t);
+        piece.runtime.rotation.set(-.1*Math.abs(thrash),.7*pull,.17*thrash);
         piece.runtime.position.y=.05*Math.sin(Math.PI*pull)-WIZARD_DROP*pull;
         piece.visual.scale.set(1-.88*pull,1-.44*pull,1-.88*pull);
-        piece.setDissolve(ramp(t,.55,.98));
+        piece.setDissolve(ramp(t,.66,.98));
       } else if(army==="templars"){
         piece.setDissolve(ramp(t,.23,1.13));
       }

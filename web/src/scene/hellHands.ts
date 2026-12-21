@@ -1,8 +1,10 @@
 import * as T from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
-// Clawed hands that reach up out of the wizard's hellmouth (armyDeath
-// underworld), grasp at the air, clench on the robe and drag the body down.
+// Clawed arms that reach up out of the wizard's hellmouth (armyDeath
+// underworld), grasp at the air, clench on the robe and haul the body down
+// hand over hand: one team heaves while the other lets go, climbs higher up
+// the robe and grabs again, so the wizard goes under in jolts, not a slide.
 // One instanced draw: every hand shares a gaunt forearm, palm, four clawed
 // fingers and a thumb; the fingers curl in the vertex shader, driven by a
 // per-hand grip, so a hand can claw at nothing and then close its fist.
@@ -11,8 +13,68 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 type Tick = (time: number) => void;
 const ramp = (t: number, a: number, b: number) => T.MathUtils.smoothstep(t, a, b);
 
-/** How far the wizard has been dragged down (0..1): the sink, spin and shrink in finishArmyDeath. */
-export const wizardPull = (t: number) => ramp(t, .22, .97) ** 1.48;
+/** When each heave starts (death time). Even heaves are team 0's, odd ones team 1's. */
+const HEAVES = [.3, .43, .56, .68, .8];
+/**
+ * How much of the drop each heave wins: four short jolts that keep the head
+ * and shoulders above the lip, then one last yank that takes the body under.
+ */
+const SHARE = [.1, .11, .12, .14, .53];
+/** How long one yank takes. */
+const HEAVE = .075;
+const sat = (x: number) => Math.min(1, Math.max(0, x));
+
+/** One yank: fast, a little too far, then the body settles back (a jolt). */
+function yank(t: number, start: number) {
+  const x = sat((t - start) / (HEAVE * 1.6));
+  const c = 2.2;
+  return x <= 0 ? 0 : 1 + (c + 1) * (x - 1) ** 3 + c * (x - 1) ** 2;
+}
+
+/**
+ * How far the wizard has been dragged down (0..1): the sink and shrink in
+ * finishArmyDeath. A slow creep under five yanks, one per heave of the hands.
+ */
+export const wizardPull = (t: number) => {
+  let pull = .06 * ramp(t, .22, .97);
+  for (let k = 0; k < HEAVES.length; k++) pull += .94 * SHARE[k] * yank(t, HEAVES[k]);
+  return pull;
+};
+
+/** -1..1: the body wrenched one way, then the other, by each heave. */
+export const wizardThrash = (t: number) => {
+  let thrash = 0;
+  for (let k = 0; k < HEAVES.length; k++) {
+    const x = (t - HEAVES[k]) / .16;
+    if (x > 0 && x < 1) thrash += (k % 2 ? 1 : -1) * Math.sin(Math.PI * x) * (1 - x) * 1.5;
+  }
+  return thrash;
+};
+
+/** How hard team `team` is hauling right now (0..1). */
+function hauling(t: number, team: number) {
+  let effort = 0;
+  for (let k = team; k < HEAVES.length; k += 2) {
+    const x = (t - HEAVES[k]) / HEAVE;
+    if (x > 0 && x < 1) effort = Math.max(effort, Math.sin(Math.PI * x));
+  }
+  return effort;
+}
+
+/**
+ * While the other team heaves, this one lets go and climbs: `climbed` counts
+ * the holds it has moved up (fractional mid-climb), `reach` is 0..1 through
+ * the current climb and 0 while it holds on.
+ */
+function climbing(t: number, team: number) {
+  let climbed = 0, reach = 0;
+  for (let k = 1 - team; k < HEAVES.length; k += 2) {
+    const r = sat((t - HEAVES[k] + .01) / .11);
+    climbed += r;
+    if (r > 0 && r < 1) reach = r;
+  }
+  return { climbed, reach };
+}
 /** How deep the dragged wizard goes at full pull. */
 export const WIZARD_DROP = .73;
 
@@ -53,8 +115,10 @@ function handGeometry() {
     for (let i = 0; i < n; i++) c.push(KNUCKLE, bends ? 1 : 0);
     curls.push(c);
   };
-  // Forearm: bony, thin at the wrist, a knot of tendon partway up.
-  add(segment(0, -.02, 0, .17, .025, .017, 0, 4), false);
+  // Forearm: long, bony and thin at the wrist, with a knot of tendon partway
+  // up. It runs down into the pit; the board hides all of it below the floor,
+  // so the arm seems to come up out of the hole.
+  add(segment(0, -.52, 0, .69, .032, .017, 0, 8), false);
   const knot = new T.SphereGeometry(.017, 7, 5);
   knot.scale(1, 1.6, .8);
   knot.translate(0, .07, -.004);
@@ -155,30 +219,38 @@ interface Hand {
   size: number;
   /** Rolls the palm a little so the hands don't all look alike. */
   roll: number;
-  /** Clawing at the lip of the pit instead of the body. */
-  rim: boolean;
 }
 
 /** The pit's half-width the hands stay inside (the mouth of armyDeath's underworld). */
 const MOUTH = .33;
 
 /**
+ * What the hands take hold of, one limb each: every hand has a grip on the
+ * body, most of them high (head, shoulders, arms), where they stay in sight
+ * above the lip for as long as the body does.
+ */
+const HOLDS = ["Head", "ArmL", "ArmR", "Torso", "ElbowL", "ElbowR", "WristL", "WristR", "Head", "Hips", "ArmL", "ArmR", "KneeL", "Torso"];
+/** How far out from each bone its surface is (robe, sleeve, hood): where the fingers close. */
+const GIRTH: Record<string, number> = { Head: .09, Torso: .13, Hips: .13, KneeL: .08, KneeR: .08 };
+
+/**
  * Adds the hands to the death root and their animation to `ticks`. `focus`
  * is where the body is, in the root's space (finishArmyDeath keeps it on the
- * kneeling wizard's torso); only its x and z are used.
+ * kneeling wizard's torso). Given the `figure`, each grabbing hand takes hold
+ * of one of its limbs (head, arms, hips, knees) and is dragged with it, jolt
+ * for jolt; without one they close on a ring round `focus`.
  */
-export function hellHands(root: T.Group, ticks: Tick[], focus = new T.Vector3()) {
+export function hellHands(root: T.Group, ticks: Tick[], focus = new T.Vector3(), figure?: T.Object3D) {
   const count = 14;
   const hands: Hand[] = [];
   for (let i = 0; i < count; i++) {
     hands.push({
       angle: i * 2.39996 + .4,
       height: .1 + .36 * ((i * .618034) % 1),
-      // Spread by the plastic number, so rim hands and grabbers alternate in time.
+      // Spread by the plastic number, so the two teams break the surface in turn.
       start: .19 + .26 * ((i * .7548777) % 1),
-      size: 1.2 + .4 * ((i * .381966) % 1),
+      size: 1.45 + .45 * ((i * .381966) % 1),
       roll: Math.sin(i * 4.1) * .35,
-      rim: i % 3 === 2,
     });
   }
   const geometry = handGeometry();
@@ -192,49 +264,87 @@ export function hellHands(root: T.Group, ticks: Tick[], focus = new T.Vector3())
   mesh.frustumCulled = false;
   root.add(mesh);
 
+  // The limbs to hold, found once; a rig without one falls back to the torso ring.
+  const limbs = HOLDS.map((name) => figure?.getObjectByName(name) ?? null);
+  const holds = HOLDS.map(() => new T.Vector3());
   const tip = new T.Vector3(), shoulder = new T.Vector3(), up = new T.Vector3();
   const side = new T.Vector3(), front = new T.Vector3(), base = new T.Vector3();
   const basis = new T.Matrix4(), turn = new T.Matrix4(), hidden = new T.Matrix4().makeScale(0, 0, 0);
   const handLength = KNUCKLE + FINGER * .9;
+  // Per hand, this frame: how far it has let go to climb, how hard it hauls.
+  const open = new Float32Array(count), strain = new Float32Array(count);
 
   ticks.push((t) => {
+    // Where each limb is now, in the root's space (the body has just moved).
+    limbs.forEach((limb, k) => { if (limb) root.worldToLocal(limb.getWorldPosition(holds[k])); });
     const pull = wizardPull(t);
     // The robe narrows as the body is dragged under (finishArmyDeath).
     const body = .17 * (1 - .75 * pull) + .04;
     for (let i = 0; i < count; i++) {
       const h = hands[i];
       const rise = ramp(t, h.start, h.start + .17);
-      if (rise <= 0 || t > 1.1) {
+      if (rise <= 0 || t > 1) {
         mesh.setMatrixAt(i, hidden);
         grips.setX(i, 0);
         continue;
       }
       const cos = Math.cos(h.angle), sin = Math.sin(h.angle);
       const grab = ramp(t, h.start + .1, h.start + .2);
-      const sink = WIZARD_DROP * pull * 1.08 + .5 * ramp(t, .86, 1.06);
+      // Down with the body, then straight after it once the last yank lands.
+      const sink = WIZARD_DROP * pull * 1.08 + .55 * ramp(t, .84, .98);
       // Where it comes up: around the body, kept inside the mouth of the pit.
       let fromX = focus.x + cos * .26, fromZ = focus.z + sin * .26;
       const out = Math.max(Math.abs(fromX), Math.abs(fromZ)) / MOUTH;
       if (out > 1) { fromX /= out; fromZ /= out; }
-      if (h.rim) {
-        // Rim hands rise straight up, claw at the air and slap onto the lip.
-        const lip = .3 / Math.max(Math.abs(cos), Math.abs(sin));
-        const lift = ramp(t, h.start, h.start + .14) * (1 - ramp(t, h.start + .5, h.start + .66));
-        tip.set(cos * lip * (.86 + .1 * grab), -.06 + (.22 + .1 * h.size) * lift - .12 * ramp(t, .8, 1), sin * lip * (.86 + .1 * grab));
-        shoulder.set(cos * lip * .6, -.45, sin * lip * .6);
+      // Reach from the pit for a hold on the body, then haul it down hand
+      // over hand: heave with your team, let go while the other team
+      // heaves, climb a hold higher and clamp on again.
+      const team = i % 2;
+      const { reach } = climbing(t, team);
+      // Let go and rear back while the other team heaves, then slam back
+      // on; dig in and wrench down on its own team's heave.
+      const lift = Math.sin(Math.PI * reach) * grab;
+      const heave = hauling(t, team) * grab;
+      const limb = limbs[i % HOLDS.length] ? holds[i % HOLDS.length] : null;
+      let holdX: number, holdY: number, holdZ: number;
+      if (limb) {
+        // Clamped round the limb on this hand's side, fingers on the cloth:
+        // it goes wherever the limb goes, so every jolt of the body shows.
+        const girth = (GIRTH[HOLDS[i % HOLDS.length]] ?? .06) * (1 - .5 * pull);
+        holdX = limb.x + cos * girth;
+        holdY = limb.y + .02 - .55 * ramp(t, .84, .98);
+        holdZ = limb.z + sin * girth;
       } else {
-        // Reach from the pit for a hold on the body, then go down with it.
-        const reachX = T.MathUtils.lerp(fromX, focus.x + cos * body, grab);
-        const reachZ = T.MathUtils.lerp(fromZ, focus.z + sin * body, grab);
-        const reachY = T.MathUtils.lerp(-.08, h.height, Math.min(1, rise * 1.15)) - sink;
-        // Clawing at the air on the way up.
-        const sway = (1 - grab) * .035 * Math.sin(t * 34 + i * 2.1);
-        tip.set(reachX - sin * sway, reachY, reachZ + cos * sway);
-        shoulder.set(fromX * 1.12, -.42 - sink * .4, fromZ * 1.12);
+        holdX = focus.x + cos * body;
+        holdY = Math.min(.42, h.height) * (1 - .44 * pull) - sink;
+        holdZ = focus.z + sin * body;
       }
+      const reachX = T.MathUtils.lerp(fromX, holdX + cos * .06 * lift, grab);
+      const reachZ = T.MathUtils.lerp(fromZ, holdZ + sin * .06 * lift, grab);
+      const reachY = T.MathUtils.lerp(-.08, holdY + .06 * lift - .035 * heave, Math.min(1, rise * 1.15));
+      // Clawing at the air on the way up.
+      const sway = (1 - grab) * .035 * Math.sin(t * 34 + i * 2.1);
+      tip.set(reachX - sin * sway, reachY, reachZ + cos * sway);
+      // The arm comes up out of the pit beside what it holds, leaning in
+      // hard to it, and is hauled back down into the hole on each heave.
+      // Its anchor stays well below the hand, or a plunging arm would flip
+      // and its forearm stick up out of the board.
+      const sy = Math.min(-.4, tip.y - .45) - .12 * heave;
+      // Lean as far as the pit allows: where the arm crosses the floor must
+      // stay inside the mouth, or it would come up through the marble.
+      const k = Math.max(0, tip.y) / (tip.y - sy);
+      let lean = .38;
+      for (let n = 0; n < 6; n++) {
+        const cx = tip.x + cos * lean * k, cz = tip.z + sin * lean * k;
+        if (Math.max(Math.abs(cx), Math.abs(cz)) < MOUTH * .9) break;
+        lean *= .7;
+      }
+      shoulder.set(tip.x + cos * lean, sy, tip.z + sin * lean);
+      open[i] = Math.sin(Math.PI * Math.min(1, reach * 1.25)) * grab;
+      strain[i] = heave;
       up.subVectors(tip, shoulder).normalize();
       // The palm faces the body.
-      front.set(-cos, h.rim ? -.6 : 0, -sin);
+      front.set(-cos, 0, -sin);
       front.addScaledVector(up, -up.dot(front)).normalize();
       side.crossVectors(up, front).normalize();
       front.crossVectors(side, up);
@@ -244,9 +354,10 @@ export function hellHands(root: T.Group, ticks: Tick[], focus = new T.Vector3())
       base.copy(tip).addScaledVector(up, -handLength * h.size);
       basis.setPosition(base);
       mesh.setMatrixAt(i, basis);
-      // Grasping at nothing while it rises, then a clenched fist on the robe.
+      // Grasping at nothing while it rises, then a clenched fist on the robe:
+      // white-knuckle tight on a heave, half open, still hooked, to climb.
       const flex = .3 + .22 * Math.sin(t * 26 + i * 1.7);
-      grips.setX(i, T.MathUtils.lerp(flex, .92, grab));
+      grips.setX(i, T.MathUtils.lerp(flex, .9 + .1 * strain[i], grab) * (1 - .5 * open[i]));
     }
     mesh.instanceMatrix.needsUpdate = true;
     grips.needsUpdate = true;
