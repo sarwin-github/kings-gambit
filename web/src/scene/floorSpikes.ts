@@ -3,6 +3,7 @@ import * as T from "three";
 import { rng } from "../core/rng";
 import { Ease, type TweenManager } from "./tween";
 import type { EffectsSystem } from "./effects";
+import { queenHorns } from "./queenHorns";
 
 /**
  * The monster queen's impalement: the flagstone under her target cracks, then
@@ -158,8 +159,9 @@ export async function floorSpikes(
   const group = new T.Group();
   group.name = "Floor spikes";
   scene.add(group);
-  const geometry = hornGeometry();
-  const material = hornMaterial();
+  // Curved, ringed and textured talons of horn (queenHorns.ts).
+  const horns = queenHorns(HORN);
+  const { geometry, material } = horns;
 
   const map = crackTexture(glow);
   const crackMaterial = new T.MeshBasicMaterial({
@@ -284,8 +286,7 @@ export async function floorSpikes(
     });
   } finally {
     scene.remove(group);
-    geometry.dispose();
-    material.dispose();
+    horns.dispose();
     crackGeometry.dispose();
     crackMaterial.dispose();
     map?.dispose();

@@ -94,7 +94,7 @@ On a mating move with army lineups (not in tactical view), `animateMove` awaits 
 | wizards | staff stomp + `throwFireball` | `lightningStrike` (`wizardLightning.ts`) | `meteorShower` | `rockfall` | `bloom` | `holyLight` |
 | robots | `robotVolley` | `robotKnives` | `robotVolley` | `robotVolley` | `robotVolley` + `atomicCloud` | `robotVolley` |
 | templars | melee | `throwSpear` | `flamingArrow` | melee | melee + venom (`venomDrip`, `poisonCut`, `toxicPool`) | melee + `fallingSword` |
-| monsters | melee + `flippedSlab` | `fallingSpikes` | `rootVines` | `boulderThrow` | melee + `floorSpikes` | `spikeWalls` |
+| monsters | melee + `flippedSlab` | `fallingSpikes` | `rootVines` | `boulderThrow` | melee + `floorSpikes` (curved, grained horn talons from `queenHorns.ts`) | `spikeWalls` |
 
 - `rockfall` (its rocks are the monster boulder's fieldstone, `fallingRock.ts`), `meteorShower` (each meteor is that boulder shape charred black with glowing lava cracks, `meteorRock` in `fallingRock.ts`), `bloom`, `holyLight`, `throwSpear`, `flamingArrow`, `fallingSword`, `flippedSlab` and the venom effects live in `scene/royalSpells.ts`. The others are in files of the same name in `scene/`.
 - Robot kills also run `robotImpact` (`robotImpact.ts`). Monster melee kills add `spawnGroundWave` (`strikes.ts`).
