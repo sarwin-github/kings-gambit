@@ -29,7 +29,9 @@ const DIFFICULTY_COPY: Record<Difficulty, string> = {
   beginner: "Page picks random legal moves for practice.",
   easy: "Squire favors captures and spots mate in one.",
   medium: "Knight considers your reply before moving.",
-  hard: "Warlord looks up to three half-moves ahead.",
+  skilled: "Captain checks for counter-captures before trading.",
+  advanced: "Commander looks up to three half-moves ahead with some variation.",
+  hard: "Warlord searches three half-moves and checks tactical exchanges.",
   expert: "Grandmaster searches deeper and follows capture sequences.",
 };
 

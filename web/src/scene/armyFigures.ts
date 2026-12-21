@@ -37,7 +37,7 @@ import { gradeWizards } from "./anatomy/gradeWizards";
 import { finishWizard } from "./anatomy/wizardFinish";
 import { gradeTemplars } from "./anatomy/gradeTemplars";
 import { gradeMonsters, TONE } from "./anatomy/gradeMonsters";
-import { wingDeathTracks } from "./anatomy/monsterWings";
+import { lastStand } from "./lastStand";
 import { LADY_SKIN } from "./anatomy/ladyBodice";
 import { lightCandle } from "./anatomy/candle";
 import { stretchFigure } from "./anatomy/stretch";
@@ -455,7 +455,6 @@ export function figure(
       holding = value;
     },
   });
-  const torso = scene.getObjectByName("Torso")!;
   if (knight) {
     scene.getObjectByName("BootL")!.rotation.y = 0.22;
     scene.getObjectByName("BootR")!.rotation.y = -0.29;
@@ -566,16 +565,16 @@ export function figure(
     if (rank === "q") queenGown(scene, side === "w");
     else strongBack(scene, armsRigid);
   }
-  const waistY = (scene.getObjectByName("Hips")?.getObjectByName("Torso") ?? torso).position.y;
   // Board height multiplier (pieces.ts normalize): a re-proportioned figure
   // stands taller rather than shrinking its head; knights and the Templar
   // rook are deliberately taller than the base height for their kind, and
   // the monster bishop (the stag-horned shaman) towers 30% over its kind.
+  // The wizard pawn stands 5% taller: beside the court it read too short.
   // Whole armies on the board: the monsters 1% smaller (cut 10%, then grown
   // back 10%), the robots 15% larger.
   const armySize = beast ? 0.99 : bot ? 1.15 : 1;
   scene.userData.heightScale =
-    (shaped / unstretched) * (rank === "n" ? 1.2 : 1) * (knight && rank === "r" ? 1.15 : 1) * (beast && rank === "b" ? 1.3 : 1) * armySize;
+    (shaped / unstretched) * (knight && rank === "p" ? 1.10 : 1) * (rank === "n" ? 1.2 : 1) * (knight && rank === "r" ? 1.15 : 1) * (beast && rank === "b" ? 1.3 : 1) * (mage && rank === "p" ? 1.05 : 1) * armySize;
   // The three vertex-colour bakes below only write vertex colours: on the
   // board they replay from the persistent figure cache (figureCache.ts).
   cachedStep(scene, "bakes", () => {
@@ -611,10 +610,6 @@ export function figure(
   // Her folds, creases and dye baked into the vertex colours (anatomy/queenFinish).
   if (gown) queenFinish(scene, side === "w");
   if (gown) skirtFall(scene);
-  // How far the hips drop in death (and the waist rises back by, so the body
-  // still lands where it did). Without it a fallen Templar's legs stuck out
-  // level at hip height, 35 cm off the floor (the rook's thick legs 19 cm).
-  const fall = gown ? 0.35 : knight ? (rank === "r" ? 0.18 : 0.33) : 0;
   const track = (name: string, t: number[], v: number[]) =>
     new T.NumberKeyframeTrack(name + ".rotation[x]", t, v);
   const impact = royal ? 0.56 : 0.42;
@@ -659,33 +654,14 @@ export function figure(
       ),
       track("Torso", t, [0, -0.13, beast ? 0.44 : 0.18, 0.12, 0]),
     ]),
-    death: new T.AnimationClip("death", 0.86, [
-      track("Torso", [0, 0.18, 0.72, 0.86], [0, -0.36, -1.65, -1.57]),
-      new T.NumberKeyframeTrack(
-        "Torso.position[y]",
-        [0, 0.18, 0.72, 0.86],
-        [waistY, waistY - 0.05, 0.17, 0.22].map((y, i) => y + fall * [0, 0.1, 1, 1][i]),
-      ),
-      ...["BootL", "BootR"].map((name) =>
-        track(name, [0, 0.18, 0.72, 0.86], [0, 0, -1.15, -1.05]),
-      ),
-      track("ArmL", [0, 0.3, 0.86], [0, -1.6, -0.65]),
-      track("ArmR", [0, 0.3, 0.86], [0, -1.3, -0.48]),
-      // Templars go down hips and all, so their legs lie on the floor (the
-      // body lands where it always did); the queen's gown slumps over hers.
-      ...(fall
-        ? [new T.NumberKeyframeTrack("Hips.position[y]", [0, 0.18, 0.72, 0.86], [0, -0.1, -1, -1].map((s) => s * fall))]
-        : []),
-      ...(gown
-        ? [new T.NumberKeyframeTrack(`Skirt.morphTargetInfluences[${FALLEN}]`, [0, 0.18, 0.72, 0.86], [0, 0, 0.85, 1])]
-        : []),
-    ]),
+    death: lastStand(scene, army, rank),
   };
   if (knight && (rank === "p" || rank === "r" || rank === "n"))
     for (const mode of ["idle", "walk", "run", "attack"] as const)
       mantleMotion(clips[mode], rank === "r", mode);
-  // The monster queen's wings splay flat as she falls (anatomy/monsterWings).
-  if (beast && rank === "q") clips.death.tracks.push(...wingDeathTracks());
+  if (gown) clips.death.tracks.push(new T.NumberKeyframeTrack(
+    `Skirt.morphTargetInfluences[${FALLEN}]`, [0,.28,.66,1.14], [0,0,.35,.45],
+  ));
   if (mage && rank === "n") {
     for (const clip of [clips.idle, clips.walk, clips.run, clips.attack]) {
       const casting = clip === clips.attack;

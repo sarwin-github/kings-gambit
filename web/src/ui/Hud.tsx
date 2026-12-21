@@ -75,6 +75,8 @@ const DIFFICULTY_SHORT: Record<string, string> = {
   beginner: "Page",
   easy: "Squire",
   medium: "Knight",
+  skilled: "Captain",
+  advanced: "Commander",
   hard: "Warlord",
   expert: "Grandmaster",
 };

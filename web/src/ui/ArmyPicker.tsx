@@ -1,62 +1,19 @@
-import { useEffect, useRef, useState } from "react";
-import * as T from "three";
+import { useState } from "react";
 import { armies, type Army, type Lineup } from "../core/armies";
-import { figure } from "../scene/armyFigures";
 import "./armyPicker.css";
 
 import type { PieceKind } from "../core/types";
 
 function Gallery({ lineup, rank }: { lineup: Lineup; rank: PieceKind }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const canvas = ref.current!;
-    let active=true;
-    const renderer = new T.WebGLRenderer({
-      canvas,
-      alpha: true,
-      antialias: true,
-    });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    const scene = new T.Scene();
-    const key = new T.DirectionalLight(0xffefd3, 2.8);
-    key.position.set(3, 4, 4);
-    const rim = new T.DirectionalLight(0xadcfff, 3);
-    rim.position.set(-2, 2, -3);
-    scene.add(key, rim, new T.HemisphereLight(0xffffff, 0xdbb7a0, 1.65));
-    const camera = new T.OrthographicCamera(-2, 2, 1, -1, 0.1, 20);
-    camera.position.set(0, 1.4, 6);
-    camera.lookAt(0, 0.8, 0);
-    for (const side of ["w", "b"] as const) {
-      const model = figure(lineup[side], side, rank, ()=>{if(active) draw()}).scene;
-      const bounds = new T.Box3().setFromObject(model);
-      const height = bounds.max.y - bounds.min.y;
-      model.scale.setScalar(1.83 / height);
-      model.position.y = -0.115 - bounds.min.y * model.scale.y;
-      model.position.x = side === "w" ? -1 : 1;
-      model.rotation.y = side === "w" ? 0.38 : -0.38;
-      scene.add(model);
-    }
-    const draw = () => {
-      renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
-      renderer.render(scene, camera);
-    };
-    const observer = new ResizeObserver(draw);
-    observer.observe(canvas);
-    draw();
-    return () => {
-      active=false;
-      observer.disconnect();
-      scene.traverse((obj) => {
-        if (obj instanceof T.SkinnedMesh) obj.skeleton.dispose();
-        if (obj instanceof T.Mesh) {
-          obj.geometry.dispose();
-          obj.material.dispose();
-        }
-      });
-      renderer.dispose();
-    };
-  }, [lineup, rank]);
-  return <canvas aria-hidden="true" ref={ref} className="army-gallery" />;
+  // Generated from the same figures and battle stance by tools/bake-gallery.cjs.
+  return (
+    <div aria-hidden="true" className="army-gallery">
+      {(["w", "b"] as const).map(side => (
+        <img key={side} width="576" height="576" alt="" decoding="async"
+          src={import.meta.env.BASE_URL + "gallery/" + lineup[side] + "-" + side + "-" + rank + ".webp"} />
+      ))}
+    </div>
+  );
 }
 
 export function ArmyPicker({

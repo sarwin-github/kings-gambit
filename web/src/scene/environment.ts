@@ -4,7 +4,7 @@ import * as THREE from "three";
 import { flagstoneTexture, daisTexture, shaftTexture, sparkTexture } from "./textures";
 import { stoneSurface } from "./detail";
 import type { ArenaLook } from "./arena";
-import { ARENA_LOOKS, DEFAULT_ARENA } from "./arena";
+import { isRealm, ARENA_LOOKS, DEFAULT_ARENA } from "./arena";
 import type { QualityPreset } from "./quality";
 import { QUALITY_SETTINGS } from "./quality";
 
@@ -29,6 +29,7 @@ export class CastleHall {
 
   private hemi: THREE.HemisphereLight;
   private fillLight: THREE.DirectionalLight;
+  private sconces: THREE.Object3D[] = [];
   private torches: Torch[] = [];
   private dust: THREE.Points | null = null;
   private embers: THREE.Points | null = null;
@@ -372,6 +373,7 @@ export class CastleHall {
       flame.position.set(x, 3.25, z);
       flame.scale.set(1, 1.6, 1);
       this.group.add(flame);
+      this.sconces.push(stem, bowl, flame);
 
       const light = new THREE.PointLight(0xff7a2a, 26, 22, 2);
       light.position.set(x, 3.4, z);
@@ -475,7 +477,7 @@ export class CastleHall {
       this.keyLight.shadow.map.dispose();
       this.keyLight.shadow.map = null;
     }
-    for (const shaft of this.shafts) shaft.visible = settings.lightShafts && !this.look.wilds;
+    for (const shaft of this.shafts) shaft.visible = settings.lightShafts && !this.look.wilds && !isRealm(this.look.id);
     this.buildParticles(settings.dustCount, settings.emberCount);
   }
 
@@ -486,10 +488,11 @@ export class CastleHall {
    */
   applyArena(look: ArenaLook): void {
     this.look = look;
-    // In the woods only the dais and its torches remain of the hall.
-    if (this.floor) this.floor.visible = !look.wilds;
-    for (const part of this.colonnade) part.visible = !look.wilds;
-    if (!look.wilds) for (const shaft of this.shafts) shaft.visible = QUALITY_SETTINGS[this.quality].lightShafts;
+    const hall = !look.wilds && !isRealm(look.id);
+    if (this.floor) this.floor.visible = hall;
+    for (const part of this.colonnade) part.visible = hall;
+    for (const prop of this.sconces) prop.visible = !isRealm(look.id);
+    for (const shaft of this.shafts) shaft.visible = hall && QUALITY_SETTINGS[this.quality].lightShafts;
 
     this.hemi.color.setHex(look.hemi.sky);
     this.hemi.groundColor.setHex(look.hemi.ground);

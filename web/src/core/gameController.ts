@@ -94,6 +94,7 @@ export class GameController extends Emitter<ControllerEvents> {
   private generation = 0;
   private paused = false;
   private demoRound = 1;
+  private opening = Math.floor(Math.random() * 8);
   /** Times the animator had to be force-released. Non-zero is a defect signal. */
   private animationTimeouts = 0;
   /** Resolvers waiting for the showcase to leave the paused state. */
@@ -127,6 +128,11 @@ export class GameController extends Emitter<ControllerEvents> {
 
   getSnapshot(): GameSnapshot {
     return this.snapshot;
+  }
+
+  /** Resolve the real attacker even when a quiet move uncovered the check. */
+  checkingPieces(king: SquareId): SquareId[] {
+    return this.chess.attackers(king as Square, this.chess.turn() === "w" ? "b" : "w");
   }
 
   getBoard(): { square: SquareId; kind: PieceKind; color: Faction }[] {
@@ -264,6 +270,10 @@ export class GameController extends Emitter<ControllerEvents> {
       }
     }
     this.startFen = this.chess.fen();
+    if (options.mode === "demo" || options.mode === "attract") {
+      // Odd offsets always change the first move between consecutive games.
+      this.opening = (this.opening + 1 + 2 * Math.floor(Math.random() * 4)) % 8;
+    }
     this.status = "playing";
     this.result = null;
     this.thinking = false;
@@ -429,7 +439,7 @@ export class GameController extends Emitter<ControllerEvents> {
       // error anywhere. Bounding it means a broken animation costs a dropped
       // flourish, never the turn.
       // A slowed replay plays its animations longer: widen the ceiling with it.
-      const ceiling = ANIMATION_WATCHDOG_MS / Math.min(1, this.replay?.speed ?? 1);
+      const ceiling = (ANIMATION_WATCHDOG_MS + (event.san.endsWith("#") ? 8000 : 0)) / Math.min(1, this.replay?.speed ?? 1);
       const finished = await withWatchdog(this.animator(event), ceiling, () => {
         this.animationTimeouts += 1;
         console.warn(
@@ -734,7 +744,11 @@ export class GameController extends Emitter<ControllerEvents> {
     const difficulty: Difficulty =
       mode === "attract" ? "medium" : demo ? (turn === "w" ? demo.white : demo.black) : this.options.difficulty;
     const started = performance.now();
-    const best = await this.ai.bestMove(this.chess.fen(), difficulty);
+    const showcase = demo || mode === "attract" ? {
+      opening: this.opening,
+      history: this.chess.history({ verbose: true }).map(move => move.before.split(" ", 4).join(" ")),
+    } : undefined;
+    const best = await this.ai.bestMove(this.chess.fen(), difficulty, showcase);
     if (generation !== this.generation || this.status !== "playing") {
       this.thinking = false;
       return;

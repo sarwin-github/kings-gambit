@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 
 import { ARENA_LOOKS, ARENA_ORDER, type ArenaTheme } from "../scene/arena";
-import { ERAS, ERA_ORDER, type EraId } from "../scene/eras";
+import type { EraId } from "../scene/eras";
 import type { QualityPreset } from "../scene/quality";
 
 export interface GameSettings {
@@ -11,7 +11,7 @@ export interface GameSettings {
   /** Which map the board is staged in. */
   arena: ArenaTheme;
   captureCinematics: boolean;
-  /** During a capture the camera pushes in 80% on the attacker. Off by default. */
+  /** During a capture the camera frames both fighters. Off by default. */
   killZoom: boolean;
   rotateBoard: boolean;
   /** Floating rank crests over every figure. */
@@ -63,38 +63,6 @@ export function SettingsPanel({
         </div>
 
         <div className="mc-scroll mc-scroll-shade -mr-2 min-h-0 flex-auto overflow-y-auto pb-1 pr-2">
-        <p className="mc-display mb-2 text-[0.6rem] tracking-[0.3em] text-[#a89268]">Era</p>
-        <div className="grid grid-cols-2 gap-2">
-          {ERA_ORDER.map((era) => (
-            <button
-              key={era}
-              type="button"
-              className="mc-arena-card"
-              data-active={settings.era === era}
-              title={ERAS[era].note}
-              onClick={() =>
-                onChange({
-                  ...settings,
-                  era,
-                  // Each era carries its own battleground, so switching period
-                  // restages the map too instead of stranding legionaries in
-                  // the rainforest.
-                  arena: ERAS[era].arena,
-                })
-              }
-            >
-              <span className="mc-arena-swatch" data-arena={ERAS[era].arena} />
-              <span className="mc-display text-[0.68rem] leading-tight text-[#f0e0be]">{ERAS[era].label}</span>
-              <span className="text-[0.6rem] leading-tight text-[#9c8b6c]">{ERAS[era].period}</span>
-            </button>
-          ))}
-        </div>
-        <p className="mt-2 text-xs italic text-[#9c8b6c]">
-          {ERAS[settings.era].armies.w} vs {ERAS[settings.era].armies.b}
-        </p>
-
-        <div className="mc-rule my-5" />
-
         <p className="mc-display mb-2 text-[0.6rem] tracking-[0.3em] text-[#a89268]">Battleground</p>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {ARENA_ORDER.map((theme) => (
@@ -178,7 +146,7 @@ export function SettingsPanel({
         />
         <Toggle
           label="Zoom in on the kill"
-          note="The camera pushes 80% closer on the attacker while it strikes"
+          note="Keep both fighters in view and zoom closer as they approach"
           value={settings.killZoom}
           onChange={(value) => onChange({ ...settings, killZoom: value })}
         />

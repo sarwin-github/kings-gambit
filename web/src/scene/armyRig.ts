@@ -86,6 +86,10 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
     const weight = new Float32Array(p.count * 4),
       idx = new Uint16Array(p.count * 4);
     const prop = geo.getAttribute("prop");
+    // The sword hand can turn its grip to plant the blade when kneeling.
+    const grip = army === "templars" && m.name === "ArmL" && ["p","q","k"].includes(rank)
+      ? bone("ElbowGrip", lower, new T.Vector3(m.position.x+.038,.6065,.192))
+      : null;
     // Read tagged vertices in the final bind pose, so a weapon keeps its
     // effect origin as the armor proportions change.
     // Ports 7, 8 and 9 (robotWeapon, robots.ts): the support fist's wrist
@@ -114,7 +118,8 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
     if (sickle || (army==="templars" && m.name==="ArmL" && ["p","q","k"].includes(rank))) {
       // Locate the steel after the grip and plate transforms, before merging the skin.
       const tip = new T.Vector3(), v = new T.Vector3();
-      const pivot = lower.getWorldPosition(new T.Vector3());
+      const mount = grip ?? lower;
+      const pivot = mount.getWorldPosition(new T.Vector3());
       let reach = 0;
       for(let i=0;i<p.count;i++){
         if(!sickle && !prop.getX(i)) continue;
@@ -125,7 +130,7 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       const marker = new T.Object3D();
       marker.name="BladeTip";
       marker.position.copy(tip).sub(pivot);
-      lower.add(marker);
+      mount.add(marker);
     }
     // The pawn's and rook's great helms sit across the head/torso blend, so
     // their lower faceplates were only part head-weighted: scaleHead and any
@@ -199,6 +204,7 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       weight[k] = (1 - mix) * (1 - toe);
       weight[k + 1] = (mix - hand) * (1 - toe);
       weight[k + 2] = toe + hand;
+      if (grip && prop?.getX(i)) idx[k+1] = bones.indexOf(grip);
       if (cloth && hem && mantle?.getX(i) && y < rootY + 0.11) {
         const hang = 1 - T.MathUtils.smoothstep(y, rootY - 0.14, rootY + 0.11);
         const free = hang * (1 - T.MathUtils.smoothstep(y, hemY - 0.115, hemY + 0.14));
@@ -404,10 +410,20 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
       tracks.push(track("Head.rotation[x]", times, phase.map((a) =>
         0.065 + (walking ? 0.022 : 0.04) * Math.cos(2 * a))));
     }
-    if (army === "templars" && rank === "q") carryCandle(tracks);
+    if (army === "templars") {
+      armoredStride(tracks, times, duration, walking);
+      if (rank === "q") carryCandle(tracks);
+      if (walking) stance(tracks, times, duration, true);
+    }
     if (!walking) {
       stance(tracks, times, duration);
       plant(tracks, times);
+    }
+    if (army === "templars") {
+      for (const t of tracks) {
+        t.values[t.values.length-1] = t.values[0];
+        t.setInterpolation(T.InterpolateSmooth);
+      }
     }
     return new T.AnimationClip(name, duration, tracks);
   }
@@ -427,9 +443,65 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
   // give and the feet set a little apart; plant() then lowers the hips onto
   // the shortened legs and lays the soles flat. The back foot barely moves
   // back, so capes, gowns and robes behind the legs are not pushed through.
-  function stance(tracks: T.KeyframeTrack[], times: number[], duration: number) {
+  // A carried weapon stays in guard while the legs move underneath it.
+  // Solve the two leg links from the desired sole path, in the final proportions.
+  function armoredStride(tracks: T.KeyframeTrack[], times: number[], duration: number, walking: boolean) {
+    const nudge = nudger(tracks, times, duration);
+    const running = walking && duration < .8;
+    const phase = times.map(t => 2 * Math.PI * t / duration);
+    const set = (name: string, value: (w: number) => number) => {
+      const target = tracks.find(track => track.name === name);
+      if (target) target.values.set(phase.map(value));
+      else tracks.push(track(name, times, phase.map(value)));
+    };
+    if (!walking) {
+      // One breath with a longer exhale. Leave the feet and weapon grip planted.
+      const breath = (w: number) => Math.sin(w) + .18 * Math.sin(2*w);
+      nudge("Torso.rotation[x]", w => -.029 * breath(w));
+      nudge("Torso.rotation[z]", w => .018 * Math.sin(w-.7));
+      nudge("Head.rotation[x]", w => .018 * breath(w-.45));
+      if (!helmed) nudge("Head.rotation[y]", w => .083 * Math.sin(w+.5));
+      for (const side of ["L","R"]) {
+        nudge("Arm"+side+".rotation[x]", w => .022*breath(w-.33));
+        nudge("Elbow"+side+".rotation[x]", w => -.029*breath(w-.75));
+      }
+      return;
+    }
+    const lift = running ? .26 : heavy ? .115 : .16;
+    const reach = running ? .56 : heavy ? .44 : .49;
+    const length = (name:string) => standY(bones.find(b=>b.name===name)!.getWorldPosition(new T.Vector3()).y);
+    const upper = length("BootL") - length("KneeL");
+    const lower = length("KneeL") - length("FootL");
+    const leg = upper+lower;
+    const drop = (w:number) => leg*(.055+.105*Math.cos(w)**2);
+    set("Hips.position[y]", w => -drop(w));
+    set("Torso.rotation[x]", w => (running ? .12 : .023) + .017*Math.sin(2*w-.4));
+    set("Torso.rotation[y]", w => -.092*Math.cos(w-.25));
+    set("Torso.rotation[z]", w => .034*Math.sin(w));
+    set("Head.rotation[y]", w => .072*Math.cos(w-.5));
+    set("Head.rotation[x]", w => -.016*Math.sin(2*w-.7));
+    for (const [side,shift] of [["L",0],["R",Math.PI]] as const) {
+      const solve = (w:number) => {
+        const a=w+shift;
+        const swing=Math.max(0,-Math.sin(a));
+        const z=leg*reach*Math.cos(a);
+        const y=leg-drop(w)-leg*lift*swing*swing;
+        const knee=Math.acos(T.MathUtils.clamp((y*y+z*z-upper*upper-lower*lower)/(2*upper*lower),-1,1));
+        const thigh=-Math.atan2(z,y)-Math.atan2(lower*Math.sin(knee),upper+lower*Math.cos(knee));
+        return { thigh, knee, foot: -thigh-knee+.21*swing*swing };
+      };
+      set("Boot"+side+".rotation[x]", w => solve(w).thigh);
+      set("Knee"+side+".rotation[x]", w => solve(w).knee);
+      set("Foot"+side+".rotation[x]", w => solve(w).foot);
+      set("Arm"+side+".rotation[x]", w => (heavy ? .07 : .115)*Math.cos(w+shift-.26));
+      set("Elbow"+side+".rotation[x]", w => bend-.058*Math.sin(w+shift-.48));
+    }
+  }
+
+  function stance(tracks: T.KeyframeTrack[], times: number[], duration: number, upperOnly = false) {
     const nudge = nudger(tracks, times, duration);
     const legs = (lead: number, trail: number, leadKnee: number, trailKnee: number, splay: number) => {
+      if (upperOnly) return;
       for (const [side, s, hip, knee] of [["R", -1, -lead, leadKnee], ["L", 1, trail, trailKnee]] as const) {
         nudge("Boot" + side + ".rotation[x]", () => hip);
         nudge("Knee" + side + ".rotation[x]", () => knee);
@@ -773,7 +845,7 @@ export function bindArmy(scene: T.Group, army: Army, rank: PieceKind) {
   }
   return {
     // A caster's idle replays the whole casting gesture: give it room to breathe.
-    idle: cycle("idle", guard, heavy ? 3.6 : caster ? 5.4 : helmed ? 5.2 : 2.9, false),
+    idle: cycle("idle", guard, heavy ? 3.6 : caster ? 5.4 : helmed ? 5.2 : army === "templars" ? 3.9 : 2.9, false),
     walk: cycle("walk", stride, 1.13, true),
     run: cycle("run", stride, 0.6, true),
   };
@@ -810,7 +882,10 @@ function partsAbove(geo: T.BufferGeometry, floor: number, by: "low" | "centre" =
       join(index.getX(t), index.getX(t + 1));
       join(index.getX(t), index.getX(t + 2));
     }
-  else for (let t = 0; t + 2 < n; t += 3) join(t, t + 1), join(t, t + 2);
+  else for (let t = 0; t + 2 < n; t += 3) {
+    join(t, t + 1);
+    join(t, t + 2);
+  }
   const low = new Map<number, number>(), high = new Map<number, number>();
   for (let i = 0; i < n; i++) {
     const r = find(i);

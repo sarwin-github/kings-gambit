@@ -417,7 +417,12 @@ export async function lightningStrike(call: LightningCall): Promise<boolean> {
 
 /** The middle of the knight's open tome in world space, or null if he has none. */
 export function tomePoint(figure: T.Object3D, out = new T.Vector3()): T.Vector3 | null {
-  const pages = figure.getObjectByName("TomePages") as T.Mesh | undefined;
+  // The death clip (lastStand) renames held props to bind each one apart:
+  // "TomePages" becomes "TomePagesRelease<n>".
+  let pages: T.Mesh | undefined;
+  figure.traverse((node) => {
+    if (!pages && node.name.startsWith("TomePages") && (node as T.Mesh).isMesh) pages = node as T.Mesh;
+  });
   if (!pages) return null;
   const geo = pages.geometry;
   if (!geo.boundingSphere) geo.computeBoundingSphere();

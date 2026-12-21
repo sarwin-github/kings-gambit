@@ -57,13 +57,13 @@ export class AiClient {
     return worker;
   }
 
-  bestMove(fen: string, difficulty: Difficulty): Promise<EngineMove | null> {
+  bestMove(fen: string, difficulty: Difficulty, showcase?: { opening: number; history: string[] }): Promise<EngineMove | null> {
     this.cancel();
     const worker = this.ensureWorker();
     const id = this.nextId++;
     return new Promise<EngineMove | null>((resolve) => {
       this.pending = { id, resolve };
-      worker.postMessage({ id, fen, difficulty });
+      worker.postMessage({ id, fen, difficulty, showcase });
     });
   }
 

@@ -390,7 +390,7 @@ export class PieceView {
 
   private arms: AttachedArms | null = null;
   private readonly majestic: boolean;
-  private readonly displayedHeight: number;
+  readonly displayedHeight: number;
 
   /** Every mesh of the sculpt and its arms — shadows are pulled while burning. */
   private originals: THREE.BufferGeometry[] = [];
@@ -824,6 +824,15 @@ export class PieceView {
     return true;
   }
 
+  /** Drive foot contact by actual distance, including acceleration and braking. */
+  setMarchProgress(steps: number): void {
+    if (!this.marchLoop) return;
+    const action = this.actions.get(this.marchLoop);
+    if (!action) return;
+    action.setEffectiveTimeScale(0);
+    action.time = (steps * .5 % 1) * action.getClip().duration;
+  }
+
   /** Ends the march and eases the figure back into its combat stance. */
   stopMarch(fade = 0.22): void {
     if (!this.marchLoop) return;
@@ -917,7 +926,7 @@ export class PieceView {
    * slain so hover/selection lift, sway and the idle stance stop interfering
    * with the fall — the corpse holds the last frame until it is cleared away.
    */
-  playDeath(): number {
+  playDeath(rate = 1): number {
     this.slain = true;
     this.marchLoop = null;
     this.hovered = false;
@@ -929,7 +938,10 @@ export class PieceView {
       this.badgeOpacity = 0;
       (this.badge.material as THREE.SpriteMaterial).opacity = 0;
     }
-    return this.playOneShot("death");
+    const duration = this.playOneShot("death");
+    const action = this.actions.get("death");
+    if (action && rate !== 1) action.setEffectiveTimeScale(action.timeScale * rate);
+    return duration / rate;
   }
 
   /**
@@ -989,8 +1001,8 @@ export class PieceView {
   }
 
   /** White-hot red flash across the figure at the moment a blow connects. */
-  takeHit(): void {
-    this.hit = 1;
+  takeHit(strength = 1): void {
+    this.hit = strength;
   }
 
   /**

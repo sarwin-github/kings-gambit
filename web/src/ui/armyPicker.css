@@ -10,8 +10,13 @@
   width: min(100%, 540px);
   padding: clamp(14px, 4vw, 26px);
 }
-.army-panel canvas.army-gallery {
-  display: block;
+.army-gallery img {
+  width: 50%;
+  height: auto;
+  object-fit: contain;
+}
+.army-panel .army-gallery {
+  display: flex;
   position: static;
   width: 100%;
   height: auto;

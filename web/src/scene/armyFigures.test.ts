@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AnimationMixer, Box3, type SkinnedMesh } from "three";
+import { AnimationMixer, Box3, LoopOnce, type SkinnedMesh } from "three";
 import { armies, type Army } from "../core/armies";
 import { figure } from "./armyFigures";
 
@@ -52,7 +52,20 @@ describe.each(Object.keys(armies) as Army[])("%s figures", (army) => {
         const winged = army === "monsters" && rank === "q";
         if (winged) expect(body.skeleton.bones.map(b => b.name)).toEqual(expect.arrayContaining(["WingL", "WingR"]));
         const mantle = army === "templars" && (rank === "p" || rank === "r" || rank === "n");
-        expect(body.skeleton.bones).toHaveLength(winged ? 17 : mantle ? 16 : army === "monsters" ? 15 : 13);
+        const grip = army === "templars" && ["p", "q", "k"].includes(rank);
+        const baseCount = winged ? 17 : mantle ? 16 : army === "monsters" ? 15 : 13;
+        expect(body.skeleton.bones).toHaveLength(baseCount + Number(grip));
+        expect(!!scene.getObjectByName("ElbowGrip")).toBe(grip);
+        expect(clips.death.tracks.some(t => t.name === "ElbowGrip.quaternion")).toBe(grip && rank !== "q");
+        if (grip) expect(scene.getObjectByName("BladeTip")?.parent?.name).toBe("ElbowGrip");
+        if (army === "monsters") {
+          // Scaling the parent here would inflate every limb at once.
+          expect(clips.death.tracks.some(t => t.name === "Torso.scale")).toBe(false);
+        }
+        const kneels = army === "templars" || army === "wizards";
+        const hip = clips.death.tracks.find(t => t.name === "Hips.position[y]")!;
+        expect(hip.values[hip.values.length - 1]).toBeLessThan(kneels ? -.12 : -.05);
+        expect(clips.death.duration).toBeCloseTo(kneels ? 1.14 : .32);
         if (mantle) {
           const cape = scene.getObjectByName("Livery-cape") as SkinnedMesh;
           expect(cape.skeleton).toBe(body.skeleton);
@@ -81,11 +94,40 @@ describe.each(Object.keys(armies) as Army[])("%s figures", (army) => {
         const arm = scene.getObjectByName("ArmL")!;
         for (const clip of Object.values(clips)) {
           expect(clip.validate()).toBe(true);
-          mixer.clipAction(clip).play();
+          const action = mixer.clipAction(clip);
+          // Match PieceView.playOneShot so the last pose has zero slope.
+          if (clip === clips.death) {
+            action.setLoop(LoopOnce, 1);
+            action.clampWhenFinished = true;
+          }
+          action.play();
           mixer.update(clip.duration * 0.42);
           scene.updateMatrixWorld(true);
           const box = new Box3().setFromObject(scene, true);
           expect(Number.isFinite(box.max.y)).toBe(true);
+          if (clip === clips.death && grip && rank !== "q") {
+            const tip = scene.getObjectByName("BladeTip")!;
+            const wrist = tip.parent!;
+            for (const time of [.75, .94, 1.12]) {
+              mixer.setTime(time);
+              const point = tip.getWorldPosition(tip.position.clone());
+              const hand = wrist.getWorldPosition(wrist.position.clone());
+              // The fist must continue away from the elbow, never fold
+              // back through the cuff when the blade points down.
+              const elbow = wrist.parent!.getWorldPosition(hand.clone());
+              const forearm = hand.clone().sub(elbow).normalize();
+              const knuckles = wrist.position.clone().normalize().transformDirection(wrist.matrixWorld);
+              expect(knuckles.dot(forearm)).toBeGreaterThan(.65);
+              expect(Math.abs(point.y)).toBeLessThan(.012);
+              expect(Math.abs(point.x - hand.x)).toBeLessThan(.005);
+              expect(Math.abs(point.z - hand.z)).toBeLessThan(.005);
+            }
+          }
+          if (clip === clips.death && army === "wizards") {
+            mixer.setTime(1.06);
+            const head = scene.getObjectByName("Head")!;
+            expect(head.getWorldPosition(head.position.clone()).y).toBeGreaterThan(.33);
+          }
           if (clip === clips.attack)
             expect(Math.abs(arm.rotation.x)).toBeGreaterThan(0.1);
           mixer.stopAllAction();

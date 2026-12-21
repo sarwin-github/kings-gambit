@@ -7,7 +7,12 @@
  * the film grade all move together.
  */
 
-export type ArenaTheme = "forest" | "dawn" | "frost" | "dusk" | "jungle";
+export type ArenaTheme = "forest" | "dawn" | "frost" | "dusk" | "jungle" | RealmId;
+export type RealmId = "machine" | "arcane" | "marsh";
+
+export function isRealm(id: ArenaTheme): id is RealmId {
+  return id === "machine" || id === "arcane" || id === "marsh";
+}
 
 /**
  * Rainforest dressing. Only the jungle map stages it; every other theme carries
@@ -110,7 +115,7 @@ export interface ArenaLook {
   screenVignette: number;
 }
 
-export const ARENA_LOOKS: Record<ArenaTheme, ArenaLook> = {
+const baseLooks: Record<Exclude<ArenaTheme, RealmId>, ArenaLook> = {
   /**
    * Old-growth woodland: the dais stands in a clearing among oaks and
    * spruces, morning sun slanting through the canopy into a soft green mist.
@@ -339,6 +344,38 @@ export const ARENA_LOOKS: Record<ArenaTheme, ArenaLook> = {
   },
 };
 
-export const ARENA_ORDER: ArenaTheme[] = ["forest", "jungle", "dawn", "frost", "dusk"];
+export const ARENA_LOOKS: Record<ArenaTheme, ArenaLook> = {
+  ...baseLooks,
+  machine: {
+    ...baseLooks.dusk, id: "machine", label: "Machine Ruins",
+    note: "Riveted steel in a burning city overrun by machines",
+    background: 0x98412b, fog: { color: 0x483435, density: 0.035 },
+    keyLight: { color: 0xffdcc0, intensity: 2.55, position: [-8, 15, 5] },
+    fill: { color: 0xff632e, intensity: 1.55, position: [6, 4, -9] },
+    torch: { intensity: 0, flame: 0 },
+    board: { light: 0xe7e9e9, dark: 0x586575, base: 0x292f36, border: 0x927657, trim: 0xe69a3e },
+  },
+  arcane: {
+    ...baseLooks.dusk, id: "arcane", label: "Rune Hall",
+    note: "Gilded runes and torchlit pillars in the wizards' castle",
+    background: 0x141429, fog: { color: 0x272041, density: 0.029 },
+    keyLight: { color: 0xffe4c5, intensity: 2.65, position: [-7, 14, 5] },
+    fill: { color: 0x987eff, intensity: 1.65, position: [3, 5, -8] },
+    torch: { intensity: 0.65, flame: 0 },
+    board: { light: 0xffeed7, dark: 0x493f5b, base: 0x322039, border: 0xb99763, trim: 0xf3ba56 },
+  },
+  marsh: {
+    ...baseLooks.dusk, id: "marsh", label: "Hollow Mire",
+    note: "Rain-slick slate above a haunted swamp at nightfall",
+    background: 0x294349, fog: { color: 0x1a3439, density: 0.043 },
+    keyLight: { color: 0xc4eafb, intensity: 2.45, position: [-6, 14, 7] },
+    fill: { color: 0x6fffd9, intensity: 1.1, position: [5, 5, -8] },
+    torch: { intensity: 0, flame: 0 },
+    dust: { color: 0xadffae, opacity: 0.45 },
+    board: { light: 0xdfe9ce, dark: 0x36554e, base: 0x2b3429, border: 0x998459, trim: 0x949a6a },
+  },
+};
+
+export const ARENA_ORDER: ArenaTheme[] = ["forest", "jungle", "dawn", "frost", "dusk", "machine", "arcane", "marsh"];
 
 export const DEFAULT_ARENA: ArenaTheme = "forest";

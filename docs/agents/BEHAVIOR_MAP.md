@@ -45,8 +45,8 @@ GC.commit: chess.js applies the move → builds MoveEvent → emits "move"
 2. If capture cinematics are on and the tactical view is off:
    - `specForCapture` (CM) → `new CaptureMachine(...)` becomes `this.beat`.
    - The beat budget is `spec.budget` (seconds) ÷ `min(1, playbackRate)`.
-   - If kill zoom is on, `beginKillZoom(attacker)`.
-   - **Ranged or melee** is chosen by the army:
+   - If kill zoom is on, `beginKillZoom(attacker, defender)`.
+   - **Ranged or melee** is chosen by the army (`killsAtRange`):
 
      | Army | Ranged (`playSpellCinematic`) | Melee (`playCaptureCinematic`) |
      | --- | --- | --- |
@@ -71,11 +71,21 @@ GC.commit: chess.js applies the move → builds MoveEvent → emits "move"
 **Ranged, `playSpellCinematic`:**
 1. FOV punch, both figures face each other, threat, cast clip.
 2. The charge-up (orb, wind-up), then the army and rank effect (table below), then `detonate`, `slay`, and the FOV is restored.
-3. The victim is removed (`swallow` for the monster bishop, otherwise `banish`). The attacker then walks the full distance to the square.
+3. The victim is removed (via `banish`, with a direct `swallow` for the monster bishop against legacy victims). The attacker then walks the full distance to the square.
 
 **Victim removal:**
 - `slay`: hit reaction, blood, death cry, death clip (or a topple), dust.
-- `banish`: king, queen and rook sink (`swallow`); the others are thrown and burn away (`hurl`).
+- Animated fantasy victims use `lastStand` and `finishArmyDeath`. Robots and monsters fracture in their hit pose. Wizards kneel and are dragged down into a hellmouth that cracks open across the whole tile (`underworld` shader in `armyDeath.ts`: cracks spread, the floor opens onto a falling shaft of smouldering rock and embers, smoke rises, then it seals). Templars kneel and fade. Effects use the simulation clock and release their resources on cancellation.
+- Held props are renamed `<name>Release<n>` by the death clip (`lastStand`), so look them up by prefix, as `tomePoint` does.
+- Legacy `banish`: king, queen and rook sink (`swallow`); the others are thrown and burn away (`hurl`).
+
+### Checkmate finale (`SE.kingFinale`)
+
+On a mating move with army lineups (not in tactical view), `animateMove` awaits `kingFinale` after the move itself:
+1. The losing king and the checking piece (`GameController.checkingPieces`) turn to face each other. The king takes a hit and fights back with its army's royal attack (Templar blade lunge, monster spike walls, robot volley, wizard holy light). The checker staggers.
+2. The checker then kills the king with its own capture beat: `playCaptureCinematic` or `playSpellCinematic` (chosen by `killsAtRange`, the same rule a capture uses), with `home` set to its own square so it walks back instead of onto the king's.
+3. The beat is bounded by a 9 s watchdog (scaled by replay speed). If it fails or runs over, the king is finished with `crumble`.
+4. `playEndCinematic` then skips its dolly, since the king is already slain. The controller's animation ceiling is 8 s longer for a mating move.
 
 ### Kill style per army and rank
 
@@ -115,7 +125,7 @@ GC.commit: chess.js applies the move → builds MoveEvent → emits "move"
 | Tactical view | `setTacticalView`: overhead, flat counters; turns off the capture cinematic, kill zoom and the end dolly |
 | Showcase orbit | auto-rotate when showcase + orbit on and idle for 3.2 s, or in attract mode |
 | Capture punch-in | FOV tween in each cinematic; `detonate` adds `shake.punch`; shake is applied for the draw only |
-| **Kill zoom** | `applyKillZoom` eases the eye 80% (`KILL_ZOOM`) toward the attacker's chest, no closer than 1.4 figure heights (`KILL_ZOOM_MIN`). It runs after `controls.update()` and is undone after the draw (`zoomSaved`), so the player's own camera never moves |
+| **Kill zoom** | `applyKillZoom` frames both fighters from their live positions, heights, lens and viewport. It holds the last shot during banishment and restores the orbit camera after each draw. |
 | End of game | `playEndCinematic` on `gameover`: fanfare, then depth of field and a dolly to the losing king (not in tactical view) |
 | Intro | `playIntro` / `skipIntro` |
 

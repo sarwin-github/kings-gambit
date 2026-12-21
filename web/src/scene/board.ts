@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 
 import type { SquareId } from "../core/types";
-import type { ArenaLook } from "./arena";
+import { realmTile } from "./realmTile";
+import { isRealm, type ArenaLook } from "./arena";
 import { marbleSurface, metalSurface } from "./detail";
 import {
   boardBorderTexture,
@@ -208,6 +209,8 @@ export class BoardView {
   };
   private hoverRing: THREE.Mesh;
   /** Materials the arena theme repaints (tile contrast, base stone, trim). */
+  private marbleMaps: THREE.Texture[];
+  private readonly realmMaps = new Map<ArenaLook["id"], THREE.Texture[]>();
   private lightTileMaterial: THREE.MeshPhysicalMaterial;
   private darkTileMaterial: THREE.MeshPhysicalMaterial;
   private baseMaterial: THREE.MeshStandardMaterial | null = null;
@@ -267,6 +270,7 @@ export class BoardView {
       }),
     );
 
+    this.marbleMaps = [lightMap, darkMap];
     this.lightTileMaterial = lightMaterial;
     this.darkTileMaterial = darkMaterial;
 
@@ -891,6 +895,17 @@ export class BoardView {
    * light, so daylight themes lift them to a readable slate.
    */
   applyArena(look: ArenaLook): void {
+    const id = look.id;
+    if (isRealm(id) && !this.realmMaps.has(id)) {
+      this.realmMaps.set(id, [realmTile(id, false), realmTile(id, true)]);
+    }
+    const maps = this.realmMaps.get(id) ?? this.marbleMaps;
+    [this.lightTileMaterial, this.darkTileMaterial].forEach((mat, i) => {
+      mat.map = maps[i];
+      mat.metalness = id === "machine" ? 0.32 : 0;
+      mat.roughness = id === "machine" ? 0.58 : id === "marsh" ? 0.21 : i ? 0.3 : 0.26;
+      mat.clearcoat = id === "machine" ? 0.12 : id === "marsh" ? 0.68 : i ? 0.6 : 0.45;
+    });
     this.lightTileMaterial.color.setHex(look.board.light);
     this.darkTileMaterial.color.setHex(look.board.dark);
     this.baseMaterial?.color.setHex(look.board.base);
@@ -899,6 +914,8 @@ export class BoardView {
   }
 
   dispose(): void {
+    this.realmMaps.forEach(maps => maps.forEach(map => map.dispose()));
+    this.realmMaps.clear();
     for (const item of this.disposables) item.dispose();
     this.disposables = [];
     this.slots.clear();

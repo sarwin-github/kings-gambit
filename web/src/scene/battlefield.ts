@@ -82,6 +82,16 @@ function dressProp(
 
 export class Battlefield {
   readonly group = new THREE.Group();
+  // These must outlive visibility changes of the scenery. Otherwise Three.js
+  // recompiles every lit piece when the number of point lights changes.
+  readonly lights = new THREE.Group();
+
+  setVisible(visible: boolean) {
+    this.group.visible = visible;
+    for (const fire of this.campfires) {
+      fire.light.intensity = visible && fire.active ? fire.base * this.fireScale : 0;
+    }
+  }
 
   /** Theme-driven handles: sky gradient, ground, fires and drifting particles. */
   private skyUniforms: { zenith: { value: THREE.Color }; horizon: { value: THREE.Color }; ember: { value: THREE.Color } } | null =
@@ -705,7 +715,7 @@ export class Battlefield {
 
       const light = new THREE.PointLight(0xff7a26, 34, 26, 2);
       light.position.set(x, y + 1.8, z);
-      this.group.add(light);
+      this.lights.add(light);
 
       this.campfires.push({ light, flame, seed: index * 5.3, base: 34, active: true });
     });
@@ -961,7 +971,7 @@ export class Battlefield {
       // into every lit material's program key and recompiles the whole hall.
       // Intensity 0 contributes 0.0 to irradiance, so this is pixel-identical.
       fire.light.visible = true;
-      fire.light.intensity = active ? fire.base * this.fireScale : 0;
+      fire.light.intensity = active && this.group.visible ? fire.base * this.fireScale : 0;
       fire.active = active;
     });
     for (const glow of this.glows) glow.visible = settings.campfires > 0;
@@ -994,6 +1004,7 @@ export class Battlefield {
   }
 
   update(delta: number, camera: THREE.Camera): void {
+    if (!this.group.visible) return;
     this.elapsed += delta;
 
     for (const uniform of this.windUniforms) uniform.value = this.elapsed;
@@ -1085,6 +1096,7 @@ export class Battlefield {
     this.props = [];
     this.siegeProps = [];
     this.glows = [];
+    this.lights.clear();
     this.campfires = [];
     this.group.clear();
   }

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { duelDirection, fitDuel } from "./duelCamera";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 import type { GameController } from "../core/gameController";
@@ -9,6 +10,7 @@ import { ARENA_LOOKS, DEFAULT_ARENA } from "./arena";
 import { DEFAULT_ERA, ERAS, rosterCoverage, type EraId, assetBase } from "./eras";
 import { Battlefield } from "./battlefield";
 import { JungleOverlay } from "./jungle";
+import { RealmOverlay } from "./realms";
 import { ForestOverlay } from "./forest";
 import { BOARD_TOP, BoardView, type HighlightKind, TILE, squareToWorld, worldToSquare } from "./board";
 import { CastleHall, buildEnvironmentMap, disposeEnvironment } from "./environment";
@@ -48,6 +50,7 @@ import {
 import { rng } from "../core/rng";
 import { Ease, type Easing, TweenManager, wait } from "./tween";
 import { keepShaderPrograms } from "./shaderCache";
+import { finishArmyDeath } from "./armyDeath";
 import { rehearseEffects } from "./effectRehearsal";
 
 /**
@@ -98,10 +101,6 @@ const TACTICAL_SHOT: CameraShot = {
 };
 const TACTICAL_FOV = 28;
 const DEFAULT_FOV = 46;
-/** Kill zoom: how far in the camera pushes on the attacker (0.8 = 80%). */
-const KILL_ZOOM = 0.8;
-/** ...but never nearer than this many figure heights. */
-const KILL_ZOOM_MIN = 1.4;
 
 /**
  * The aspect every CAMERA_SHOT above was composed against. Narrower viewports
@@ -392,6 +391,7 @@ export class SceneEngine {
   private battlefield: Battlefield;
   /** Rainforest dressing — only staged by the Sun Temple map. */
   private jungle: JungleOverlay;
+  private realms = new RealmOverlay();
   private forest: ForestOverlay;
   private board = new BoardView();
   private blood = new CaptureBlood();
@@ -442,11 +442,15 @@ export class SceneEngine {
   private playbackRate = 1;
   /**
    * Kill zoom (a setting, off by default): through a capture the camera
-   * pushes 80% of the way in on the attacker and eases back out after.
+   * frames both fighters and eases back to the player view afterward.
    * Applied for the draw only, so the orbit controls never see it.
    */
   private killZoomEnabled = false;
-  private killZoom = { piece: null as PieceView | null, amount: 0, target: 0, height: 1.2 };
+  private killZoom = {
+    attacker: null as PieceView | null, defender: null as PieceView | null,
+    amount: 0, target: 0, distance: 0,
+    away: new THREE.Vector3(), focus: new THREE.Vector3(),
+  };
   private zoomSaved = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), active: false };
   private captured: PieceView[] = [];
   /**
@@ -655,11 +659,14 @@ export class SceneEngine {
     this.hall = new CastleHall(preset, look);
     this.scene.add(this.hall.group);
     this.battlefield = new Battlefield(preset, look);
-    this.scene.add(this.battlefield.group);
+    this.scene.add(this.battlefield.group, this.battlefield.lights);
     this.jungle = new JungleOverlay(preset, look);
     this.scene.add(this.jungle.group);
     this.forest = new ForestOverlay(preset, look);
     this.scene.add(this.forest.group);
+    this.scene.add(this.realms.group);
+    this.realms.applyArena(look);
+    this.battlefield.setVisible(!this.realms.group.visible);
     this.scene.add(this.board.group);
     this.board.applyArena(look);
     this.scene.add(this.effects.group,this.blood.group);
@@ -1373,6 +1380,7 @@ export class SceneEngine {
     this.battlefield.update(delta, this.camera);
     this.jungle.update(delta, this.camera);
     this.forest.update(delta, this.camera);
+    if (!this.tactical) this.realms.update(delta, this.camera);
     this.board.update(delta);
     this.effects.update(sim, delta);
     this.blood.update(sim);
@@ -1682,9 +1690,8 @@ export class SceneEngine {
           const budget = (spec ? spec.budget * 1000 : 6000) / Math.min(1, this.playbackRate);
           this.lastBeatBudgetMs = budget;
           const beatStartedAt = performance.now();
-          const army = this.lineup?.[piece.color];
-          if (this.killZoomEnabled) this.beginKillZoom(piece);
-          const performance$ = (army ? army === "wizards" || army === "robots" || (army === "templars" && (piece.kind === "b" || piece.kind === "n")) || (army === "monsters" && piece.kind !== "p" && piece.kind !== "q") : RANGED_KINDS.includes(piece.kind))
+          if (this.killZoomEnabled) this.beginKillZoom(piece, victim);
+          const performance$ = this.killsAtRange(piece)
             ? // The casters kill at range; everyone else walks into the blow.
               this.playSpellCinematic(piece, victim, from, to, strikeSquare)
             : this.playCaptureCinematic(piece, victim, from, to, strikeSquare);
@@ -1799,6 +1806,7 @@ export class SceneEngine {
     if (event.isCheck) {
       audio.play("check", 0.55);
       this.shake.add(0.2);
+      if (event.isGameOver && event.san.endsWith("#") && !stale()) await this.kingFinale(event, stale);
     }
 
     if (
@@ -1854,10 +1862,13 @@ export class SceneEngine {
 
     // Longer moves take more steps rather than a faster slide.
     const tiles = Math.max(0.6, distance / TILE);
-    const steps = Math.max(2, Math.round(tiles * gait.stepsPerTile * (arc ? 0.8 : 1)));
+    const armored = onFoot && !arc && this.lineup?.[piece.color] === "templars";
+    const steps = armored
+      ? Math.max(1, Math.round(distance / (piece.displayedHeight * .37)))
+      : Math.max(2, Math.round(tiles * gait.stepsPerTile * (arc ? 0.8 : 1)));
     const cadence = gait.cadence * hurry * (arc ? 1.5 : 1);
     const time = onFoot
-      ? THREE.MathUtils.clamp(steps / cadence, 0.34, this.lineup ? 0.95 : 2.4)
+      ? THREE.MathUtils.clamp(steps / cadence, 0.34, armored ? 1.24 : this.lineup ? 0.95 : 2.4)
       : Math.min(0.72, 0.24 + distance * 0.055) / hurry;
     // The realised cadence, after the clamp — this is what the legs must match.
     // A leaping rider makes one bounding stride through the air, not a run.
@@ -1867,7 +1878,7 @@ export class SceneEngine {
     let nextTrail = 0.18;
     // A fraction of a step, so the first boot lands just after the push-off
     // instead of on the frame the figure starts to move.
-    let nextStep = 0.34;
+    let nextStep = armored ? 1 : 0.34;
 
     if (arc) {
       // Square up on the landing square first, then kick off.
@@ -1909,6 +1920,8 @@ export class SceneEngine {
           // ground, level at the top, leaning into the landing.
           piece.container.position.y = from.y + 4 * t * (1 - t) * height;
           piece.container.quaternion.setFromAxisAngle(pitchAxis, 0.26 * Math.sin(2 * Math.PI * t));
+        } else if (armored && marching) {
+          piece.setMarchProgress(t * steps);
         } else piece.container.position.y = from.y + Math.sin(Math.PI * t) * height;
         // Footfalls: the boot itself, plus the grit it lifts off the stone. The
         // rider is in the air, so its run makes no contact until it lands.
@@ -2057,12 +2070,26 @@ export class SceneEngine {
    * choreography carries a footsoldier's stab and a royal execution without
    * either one borrowing the other's weight.
    */
+  /** Casters, gunners and summoners kill from where they stand; the rest close in. */
+  private killsAtRange(piece: PieceView): boolean {
+    const army = this.lineup?.[piece.color];
+    if (!army) return RANGED_KINDS.includes(piece.kind);
+    return army === "wizards" || army === "robots" ||
+      (army === "templars" && (piece.kind === "b" || piece.kind === "n")) ||
+      (army === "monsters" && piece.kind !== "p" && piece.kind !== "q");
+  }
+
+  /**
+   * `home`: where the attacker finishes. A capture ends on the victim's square
+   * (the default, `to`); the checkmate finale's executioner walks back to its own.
+   */
   private async playCaptureCinematic(
     attacker: PieceView,
     victim: PieceView,
     from: THREE.Vector3,
     to: THREE.Vector3,
     strikeSquare: SquareId,
+    home?: THREE.Vector3,
   ): Promise<void> {
     const profile = STRIKES[attacker.kind];
     const settings = QUALITY_SETTINGS[this.preset];
@@ -2282,12 +2309,14 @@ export class SceneEngine {
       },
     });
 
-    // The corpse is thrown clear in smoke as the victor takes the square.
-    await Promise.all([
-      this.banish(victim, blow),
-      // The last stride onto the square it has just cleared.
-      this.glide(attacker, standoff, to, false, 1.5),
-    ]);
+    // Give the collapse space. The last stride can overlap the fading embers.
+    const advance = async () => {
+      if (this.lineup?.[victim.color] && !this.tactical && victim.hasAnimations)
+        await wait(.82);
+      if (!this.disposed && attacker.container.parent)
+        await this.glide(attacker, standoff, home ?? to, false, 1.5);
+    };
+    await Promise.all([this.banish(victim, blow), advance()]);
     audio.play("place", 0.5);
   }
 
@@ -2351,6 +2380,7 @@ export class SceneEngine {
     from: THREE.Vector3,
     to: THREE.Vector3,
     strikeSquare: SquareId,
+    home?: THREE.Vector3,
   ): Promise<void> {
     // En passant aside, the victim stands on the destination square; either way
     // the fire flies at the body, and the blast throws it away from the caster.
@@ -2621,10 +2651,11 @@ export class SceneEngine {
 
     // The body is cleared off the board, and only then is the square walked to.
     // The vines drag theirs down into the earth.
-    if (druid) await this.swallow(victim);
+    if (druid && !this.lineup) await this.swallow(victim);
     else await this.banish(victim, blow);
     if (cast) attacker.playIdle(0.2);
-    await this.glide(attacker, from, to, false, 1.15);
+    // A caster that never left its square (the checkmate finale) stays put.
+    if (!home || home.distanceToSquared(from) > 1e-6) await this.glide(attacker, from, home ?? to, false, 1.15);
     audio.play("place", 0.5);
   }
 
@@ -2943,14 +2974,27 @@ export class SceneEngine {
    * death clip (the figure keeps its fallen pose), then a short hold on the body
    * before it is cleared. Unrigged sculpts fall back to a topple.
    */
-  private async slay(victim: PieceView, blow: THREE.Vector3): Promise<void> {
+  private async slay(victim: PieceView, blow: THREE.Vector3, rate = 1): Promise<void> {
     const settings = QUALITY_SETTINGS[this.preset];
-    victim.takeHit();
+    victim.takeHit(this.lineup?.[victim.color] && !this.tactical ? .38 : 1);
     this.blood.hit(victim.container.position.clone().setY(BOARD_TOP), blow, this.lineup?.[victim.color], settings.captureParticles);
     audio.bodyFall(0.8);
 
     const chest = victim.container.position.clone().setY(0.5);
     this.cryOut(victim, chest);
+    const army = this.lineup?.[victim.color];
+    if (army && !this.tactical && victim.hasAnimations) {
+      const duration = victim.playDeath(rate);
+      if (army === "robots") this.effects.spawnBurst(chest, 0xffac46, 16,
+        { speed: 1.24, radius: .035, gravity: 3, life: .25, size: .048 });
+      await this.tweens.to({duration, easing: Ease.linear, onUpdate: t => {
+        // Keep the support foot fixed once the knee contacts the board.
+        const recoil = Math.sin(Math.PI * t) * (army === "robots" ? .024 : .046);
+        victim.runtime.position.x = blow.x * recoil;
+        victim.runtime.position.z = blow.z * recoil;
+      }});
+      return;
+    }
     this.effects.spawnBurst(chest, 0xff5a3a, Math.round(settings.captureParticles * 0.5), {
       speed: 2.8,
       life: 0.55,
@@ -3004,6 +3048,11 @@ export class SceneEngine {
    * itself burns away through a noise field, thinning into embers on the air.
    */
   private async banish(victim: PieceView, blow: THREE.Vector3): Promise<void> {
+    const army = this.lineup?.[victim.color];
+    if (army && !this.tactical && victim.hasAnimations) {
+      if (victim.container.parent && !this.disposed) await finishArmyDeath(victim, army, this.tweens, this.effects);
+      return;
+    }
     const heavy = victim.kind === "k" || victim.kind === "q" || victim.kind === "r";
     if (heavy) await this.swallow(victim);
     else await this.hurl(victim, blow);
@@ -3650,7 +3699,7 @@ export class SceneEngine {
    * has to be lit by the same key, fill and torches it had a moment ago.
    */
   private strikeWorld(): void {
-    for (const group of [this.hall.group, this.battlefield.group, this.jungle.group, this.forest.group]) {
+    for (const group of [this.hall.group, this.battlefield.group, this.jungle.group, this.forest.group, this.realms.group]) {
       for (const child of group.children) {
         if ((child as THREE.Light).isLight || !child.visible) continue;
         child.visible = false;
@@ -3772,11 +3821,126 @@ export class SceneEngine {
     this.tweens.cancelAll();
   }
 
+  /** Checkmate is a performance only. Neither king nor checker changes square. */
+  private async kingFinale(event: MoveEvent, stale: () => boolean): Promise<void> {
+    const entry = [...this.pieces].find(([, p]) => p.kind === "k" && p.color !== event.color);
+    if (!entry || !this.lineup || this.tactical || stale()) return;
+    const [square, king] = entry;
+    const army = this.lineup[king.color];
+    const checkers = this.controller.checkingPieces(square);
+    const checker = this.pieces.get(checkers.includes(event.to) ? event.to : checkers[0]);
+    if (!army || !king.hasAnimations || !checker || king.isSlain) return;
+
+    const live = () => !stale() && !this.disposed && this.pieces.get(square) === king;
+    const hold = (duration: number) => this.tweens.to({ duration, onUpdate: () => {} });
+    const origin = king.container.position.clone();
+    const enemy = checker.container.position.clone();
+    const distance = origin.distanceTo(enemy);
+    const forward = enemy.clone().sub(origin).normalize();
+    const target = enemy.clone().setY(BOARD_TOP + checker.displayedHeight * .56);
+    const heart = origin.clone().setY(BOARD_TOP + king.displayedHeight * .54);
+    const accent = { templars: 0xffc870, wizards: 0xffefa0, robots: 0x68eaff, monsters: 0xe14939 }[army];
+    const wave = (at: THREE.Vector3, radius: number) => spawnGroundWave(this.scene, this.tweens, at,
+      { color: accent, radius, height: BOARD_TOP + .035, life: .52 });
+    const recoil = (piece: PieceView, amount: number, duration: number) => this.tweens.to({
+      duration, easing: Ease.linear, onUpdate: t => {
+        const kick = Math.sin(Math.PI * Math.sqrt(t)) * (1-t);
+        piece.runtime.position.x = forward.x * amount * kick;
+        piece.runtime.position.z = forward.z * amount * kick;
+        piece.setStrikeTilt(-.43 * kick);
+      },
+    });
+
+    king.setAlarm(0);
+    if (this.killZoomEnabled) this.beginKillZoom(checker, king);
+    try {
+      // The last move can be a quiet move or a discovered check. Allow its
+      // landing and turn-home tween to finish before facing the real threat.
+      await hold(.32);
+      if (!live()) return;
+      await Promise.all([king.turnTowards(enemy, this.tweens), checker.turnTowards(origin, this.tweens)]);
+      if (!live()) return;
+      king.takeHit(.34);
+      await recoil(king, -.14, .36);
+      if (!live()) return;
+      void wave(origin, .72);
+      this.effects.spawnBurst(heart, accent, 16, { speed: .75, gravity: -.6, life: .57, radius: .2, size: .035 });
+      const strike = king.playAttack();
+      const release = Math.max(.26, strike.impact);
+      if (army === "templars") {
+        const blade = king.visual.getObjectByName("BladeTip");
+        if (blade) void bladeTrail(this.scene, this.tweens, blade, release, false);
+        audio.bladeWhoosh({ pan: this.stereoPan(origin), volume: .85, weight: .86, delay: Math.max(0, release-.18) });
+        await this.tweens.to({ duration: release, onUpdate: t => {
+          const reach = Math.min(.36, distance*.22)*t*t;
+          king.runtime.position.x = forward.x*reach;
+          king.runtime.position.z = forward.z*reach;
+        }});
+        if (!live()) return;
+        void spawnSlash(this.scene, this.tweens, heart.clone().lerp(target,.43),
+          { color: accent, size: 1.38, tilt: -.74, life: .32 });
+        if (distance > 1.6) await fallingSword(this.scene,this.tweens,this.effects,enemy,king.color==="w",.4);
+      } else if (army === "monsters") {
+        await spikeWalls({ scene:this.scene, tweens:this.tweens, fx:this.effects,
+          ground:enemy, across:forward, slamAt:release, hold:.14, particles:18,
+          onImpact: strength => this.shake.add(.32*strength) });
+      } else if (army === "robots") {
+        await robotVolley(this.scene,this.tweens,this.effects,"k",king.visual,
+          king.castOrigin(),target,at=>audio.spellCharge({pan:this.stereoPan(at),volume:.56,duration:.8}));
+      } else {
+        audio.spellCast({pan:this.stereoPan(origin),volume:.75});
+        await holyLight(this.scene,this.tweens,this.effects,enemy);
+      }
+      if (!live()) return;
+      checker.takeHit(.45);
+      this.strikeImpact(checkers.includes(event.to) ? event.to : checkers[0], .76);
+      audio.play("capture", .65);
+      await Promise.all([recoil(checker,.21,.43), this.tweens.to({duration:.36,onUpdate:t=>{
+        king.runtime.position.x=forward.x*(army==="templars"?Math.min(.36,distance*.22):0)*(1-t);
+        king.runtime.position.z=forward.z*(army==="templars"?Math.min(.36,distance*.22):0)*(1-t);
+      }})]);
+      if (!live()) return;
+      // The checking piece survives, recovers and answers with its own kill:
+      // the same beat it would play capturing the king (its army and rank's
+      // strike or spell), then walks back to its square. Bounded like a
+      // capture beat, and finished plainly if an effect fails.
+      const executioner = checker.container.position.clone();
+      const throne = king.container.position.clone();
+      const rate = Math.min(1, this.playbackRate);
+      const kill = this.killsAtRange(checker)
+        ? this.playSpellCinematic(checker, king, executioner, throne, square, executioner)
+        : this.playCaptureCinematic(checker, king, executioner, throne, square, executioner);
+      let done = false;
+      try {
+        done = await withWatchdog(kill, 9000 / rate, () => console.warn("[scene] checkmate finale exceeded its budget"));
+      } catch (error) {
+        console.warn("[scene] checkmate finale failed", error);
+      }
+      if (!live()) return;
+      if (!done || !king.isSlain) {
+        this.camera.fov = this.effectiveFov(DEFAULT_FOV);
+        this.camera.updateProjectionMatrix();
+        checker.setStrikeTilt(0);
+        if (!king.isSlain) await this.crumble(king, executioner);
+      }
+      void checker.turnHome(this.tweens, .5);
+      if (live()) await hold(.28);
+    } finally {
+      if (this.killZoom.defender===king) this.killZoom.target=0;
+      if (live()) {
+        checker.setStrikeTilt(0);
+        checker.runtime.position.set(0,0,0);
+        king.container.visible=false;
+      }
+    }
+  }
+
   private async playEndCinematic(): Promise<void> {
     const snapshot = this.controller.getSnapshot();
     const result = snapshot.result;
     if (!result) return;
     audio.play("fanfare", 0.7);
+    if (result.reason === "checkmate" && [...this.pieces.values()].some(p => p.kind === "k" && p.isSlain)) return;
     // The map holds its framing: no dolly, no depth of field.
     if (this.tactical) return;
 
@@ -4264,13 +4428,48 @@ export class SceneEngine {
 
   // ------------------------------------------------------------------ options
 
-  /**
-   * Switches the map the board is staged in. Every subsystem repaints in place
-   * — no geometry is rebuilt — so the change lands within a single frame even
-   * mid-game, and only the reflection probe is regenerated.
-   */
-  setArena(theme: ArenaTheme): void {
+  private requestedArena?: ArenaTheme;
+  private readonly preparedMaps = new WeakSet<THREE.Group>();
+
+  /** Compile the new backdrop against the current lights without blocking a draw. */
+  private async compileMap(group: THREE.Group) {
+    if (this.preparedMaps.has(group)) return;
+    const target = this.postfx.enabled ? new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType }) : null;
+    const previous = this.renderer.getRenderTarget();
+    try {
+      let ready: Promise<unknown>;
+      try {
+        this.renderer.setRenderTarget(target);
+        ready = this.renderer.compileAsync(group, this.camera, this.scene);
+      } finally {
+        this.renderer.setRenderTarget(previous);
+      }
+      await Promise.race([ready, new Promise(resolve => setTimeout(resolve, 3500))]);
+      this.preparedMaps.add(group);
+    } catch (error) {
+      console.warn("[scene] map precompile skipped", error);
+    } finally {
+      target?.dispose();
+    }
+  }
+
+  /** Leave the old map playable until the selected scenery has been built. */
+  async requestArena(theme: ArenaTheme) {
+    if (theme === this.requestedArena) return;
+    this.requestedArena = theme;
     if (theme === this.arena) return;
+    const cancelled = () => this.disposed || this.requestedArena !== theme;
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    if (cancelled()) return;
+    const map = await this.realms.prepare(theme, cancelled);
+    if (map && !cancelled()) await this.compileMap(map);
+    if (!cancelled()) this.setArena(theme);
+  }
+
+  setArena(theme: ArenaTheme): void {
+    this.requestedArena = theme;
+    if (theme === this.arena) return;
+    const previousLook = ARENA_LOOKS[this.arena];
     this.arena = theme;
     const look = ARENA_LOOKS[theme];
 
@@ -4286,6 +4485,8 @@ export class SceneEngine {
     this.battlefield.applyArena(look);
     this.jungle.applyArena(look);
     this.forest.applyArena(look);
+    this.realms.applyArena(look);
+    this.battlefield.setVisible(!this.realms.group.visible);
     this.board.applyArena(look);
     this.postfx.setGrade(look.grade);
     this.postfx.setBloom(look.bloom);
@@ -4300,10 +4501,13 @@ export class SceneEngine {
       this.applyTacticalAtmosphere();
     }
 
-    const previous = this.scene.environment;
-    this.scene.environment = buildEnvironmentMap(this.renderer, look);
+    // Machine Ruins, Rune Hall, Hollow Mire and Dusk share the same reflection rig.
+    if (previousLook.environment !== look.environment) {
+      const previous = this.scene.environment;
+      this.scene.environment = buildEnvironmentMap(this.renderer, look);
+      disposeEnvironment(previous);
+    }
     this.scene.environmentIntensity = look.environment.intensity;
-    disposeEnvironment(previous);
     // A different hall can bring a different set of lights (a no-op otherwise).
     void this.rehearseEffects();
   }
@@ -4375,41 +4579,55 @@ export class SceneEngine {
     this.playbackRate = Math.min(4, Math.max(0.25, Number.isFinite(rate) ? rate : 1));
   }
 
-  private beginKillZoom(piece: PieceView): void {
-    const box = new THREE.Box3().setFromObject(piece.visual);
-    const height = box.isEmpty() ? 1.2 : box.max.y - box.min.y;
-    this.killZoom.piece = piece;
-    this.killZoom.height = THREE.MathUtils.clamp(height, 0.6, 3);
-    this.killZoom.target = 1;
+  private beginKillZoom(attacker: PieceView, defender: PieceView): void {
+    const zoom = this.killZoom;
+    zoom.attacker = attacker;
+    zoom.defender = defender;
+    zoom.away.copy(duelDirection(
+      this.camera.position.clone().sub(this.controls.target),
+      attacker.container.position, defender.container.position,
+    ));
+    zoom.distance = 0;
+    zoom.target = 1;
   }
 
-  /**
-   * Pushes the camera in on the attacker for this frame: 80% of the way from
-   * where the player left it, never closer than a figure-and-a-half, looking
-   * at the figure's chest. Eased in and out; restored after the draw.
-   */
+  /** Draw-only camera. Hold the last fight framing when the victim is thrown away. */
   private applyKillZoom(delta: number): void {
     const zoom = this.killZoom;
-    const rate = zoom.target > zoom.amount ? 3.4 : 2.2;
-    zoom.amount += (zoom.target - zoom.amount) * (1 - Math.exp(-delta * rate));
-    if (zoom.target === 0 && zoom.amount < 0.002) {
+    const { attacker, defender } = zoom;
+    if (!attacker || !defender) return;
+    const rate = zoom.target ? 6.5 : 3.8;
+    zoom.amount = THREE.MathUtils.damp(zoom.amount, zoom.target, rate, delta);
+    if ((!zoom.target && zoom.amount < 0.002) || !attacker.container.parent) {
       zoom.amount = 0;
-      zoom.piece = null;
+      zoom.attacker = zoom.defender = null;
+      return;
     }
-    const piece = zoom.piece;
-    if (!piece || zoom.amount <= 0 || this.tactical || !piece.container.parent) return;
-    const eased = zoom.amount * zoom.amount * (3 - 2 * zoom.amount);
-    const focus = piece.container.position.clone();
-    focus.y += zoom.height * 0.55;
+    if (this.tactical) return;
+
+    if (!zoom.distance || (zoom.target && !defender.isSlain && defender.container.parent)) {
+      const shot = fitDuel(
+        attacker.container.position, defender.container.position,
+        attacker.displayedHeight, defender.displayedHeight,
+        zoom.away, this.camera.getEffectiveFOV(), this.camera.aspect,
+      );
+      const first = !zoom.distance;
+      zoom.focus.lerp(shot.focus, first ? 1 : 1 - Math.exp(-delta * 18));
+      // Widen immediately for separation, but ease into the tighter shot.
+      zoom.distance = Math.max(shot.distance,
+        THREE.MathUtils.damp(zoom.distance, shot.distance, 9, delta));
+    }
+    const eased = THREE.MathUtils.smoothstep(zoom.amount, 0, 1);
     const eye = this.camera.position;
     this.zoomSaved.position.copy(eye);
     this.zoomSaved.quaternion.copy(this.camera.quaternion);
     this.zoomSaved.active = true;
-    const away = eye.clone().sub(focus);
-    const distance = away.length();
-    const close = Math.max(KILL_ZOOM_MIN * zoom.height, distance * (1 - KILL_ZOOM));
-    if (distance > 1e-3) eye.copy(focus).addScaledVector(away.normalize(), distance + (close - distance) * eased);
-    this.camera.lookAt(this.controls.target.clone().lerp(focus, eased));
+    const target = this.controls.target.clone().lerp(zoom.focus, eased);
+    const orbit = eye.clone().sub(this.controls.target);
+    const distance = THREE.MathUtils.lerp(orbit.length(), zoom.distance, eased);
+    const direction = orbit.normalize().lerp(zoom.away, eased).normalize();
+    eye.copy(target).addScaledVector(direction, distance);
+    this.camera.lookAt(target);
   }
 
   setRotateBoard(enabled: boolean): void {
@@ -4800,6 +5018,7 @@ export class SceneEngine {
     this.battlefield.dispose();
     this.jungle.dispose();
     this.forest.dispose();
+    this.realms.dispose();
     this.factory.dispose();
     // The env map was never freed on teardown, only on arena swap.
     disposeEnvironment(this.scene.environment);

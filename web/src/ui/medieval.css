@@ -218,6 +218,8 @@
 
 /* Camera dropdown — anchored under the top bar, never over the board. */
 .mc-cam-menu {
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
   transform-origin: top right;
   animation: mc-cam-in 200ms cubic-bezier(0.2, 1.25, 0.35, 1) both;
 }
@@ -804,6 +806,15 @@
   box-shadow: 0 0 6px rgba(0, 0, 0, 0.45);
 }
 
+.mc-arena-dot[data-arena="machine"], .mc-arena-swatch[data-arena="machine"] {
+  background: linear-gradient(155deg, #292835, #ff6422 55%, #342c2b 56%, #141920);
+}
+.mc-arena-dot[data-arena="arcane"], .mc-arena-swatch[data-arena="arcane"] {
+  background: linear-gradient(90deg, #392137, #f3a449, #432967 34%, #938cff, #432967 66%, #f3a449, #392137);
+}
+.mc-arena-dot[data-arena="marsh"], .mc-arena-swatch[data-arena="marsh"] {
+  background: radial-gradient(ellipse at 50% 35%, #91c39b, #295554 46%, #091d22);
+}
 .mc-arena-dot[data-arena="forest"] {
   background: linear-gradient(140deg, #2c4a2e, #c9b98a);
 }

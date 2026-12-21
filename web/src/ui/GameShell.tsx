@@ -215,7 +215,7 @@ export function GameShell() {
       engineRef.current = null;
       engine.dispose();
     };
-  }, [controller, detected, eraAtBoot, review.review, review.fen, review.play, invitedRoom]);
+  }, [controller, detected, eraAtBoot, review.era, review.review, review.fen, review.play, invitedRoom]);
 
   useEffect(() => () => controller.dispose(), [controller]);
 
@@ -239,7 +239,7 @@ export function GameShell() {
     if (!engine) return;
     engine.setQuality(settings.quality);
     engine.setUserQualityPin(qualityPinned);
-    engine.setArena(settings.arena);
+    void engine.requestArena(settings.arena);
     engine.setCaptureCinematics(settings.captureCinematics);
     engine.setKillZoom(settings.killZoom);
     engine.setRotateBoard(settings.rotateBoard);
@@ -310,7 +310,7 @@ export function GameShell() {
     return () => {
       if (attractTimer.current) clearTimeout(attractTimer.current);
     };
-  }, [phase, attract, introPlaying, scheduleAttract, review.review]);
+  }, [phase, attract, introPlaying, scheduleAttract, review.review, review.fen]);
 
   // ------------------------------------------------------------------ actions
   /** A match whose new armies are still being sculpted (prepareArmies). */

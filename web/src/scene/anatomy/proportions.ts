@@ -44,6 +44,8 @@ function restPositions(root: T.Object3D, bones: T.Bone[]) {
 function remapBones(root: T.Object3D, maps: Map<string, BoneMap>) {
   const meshes = skinnedMeshes(root);
   if (!meshes.length || !maps.size) return;
+  // Carry the articulated sword hand with the forearm during fitting.
+  if (maps.has("ElbowL")) maps.set("ElbowGrip", maps.get("ElbowL")!);
   const skeleton = meshes[0].skeleton;
   const bones = skeleton.bones;
   const rest = restPositions(root, bones);

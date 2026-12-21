@@ -16,6 +16,7 @@ import { fallingSpikes } from "./fallingSpikes";
 import { rootVines } from "./rootVines";
 import { spikeWalls } from "./spikeWalls";
 import { handSpears, type PoseHook } from "./handSpears";
+import { deathDetails, clearDeath } from "./armyDeath";
 import { ImpactKit } from "./impactFx";
 
 /**
@@ -75,6 +76,13 @@ export async function rehearseEffects(options: {
   scene.updateMatrixWorld(true);
 
   const plays: Array<() => unknown> = [
+    ...(["robots", "monsters", "wizards", "templars"] as const).map(army => async () => {
+      const root = new T.Group();
+      scene.add(root);
+      const textures = deathDetails(root, army, []);
+      await tweens.to({duration:.1, onUpdate:()=>{}});
+      clearDeath(root, textures);
+    }),
     () => meteorShower(scene, tweens, fx, body.clone(), blow.clone()),
     () => bloom(scene, tweens, fx, body.clone(), true),
     () => poisonCut(scene, tweens, fx, body.clone()),
