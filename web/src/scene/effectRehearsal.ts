@@ -6,10 +6,13 @@ import { SpellSparks, windUpBlast, bladeTrail } from "./combatEffects";
 import { SPELL_LOOK, SpellOrb } from "./spells";
 import { spawnSlash, spawnGroundWave, spawnPillar } from "./strikes";
 import {
-  meteorShower, bloom, poisonCut, flamingArrow, throwSpear, fallingSword, holyLight,
+  meteorShower, poisonCut, fallingSword, holyLight,
   venomDrip, venomThroes, toxicPool, flippedSlab, rockfall,
 } from "./royalSpells";
 import { lightningStrike } from "./wizardLightning";
+import { wizardBloom } from "./wizardBloom";
+import { arrowVolley } from "./arrowVolley";
+import { spearImpale } from "./spearImpale";
 import { boulderThrow } from "./boulderThrow";
 import { floorSpikes } from "./floorSpikes";
 import { fallingSpikes } from "./fallingSpikes";
@@ -18,6 +21,8 @@ import { spikeWalls } from "./spikeWalls";
 import { handSpears, type PoseHook } from "./handSpears";
 import { deathDetails, clearDeath } from "./armyDeath";
 import { ImpactKit } from "./impactFx";
+import { hurlFireball } from "./fireballFx";
+import { rehearseSteed } from "./templarSteed";
 
 /**
  * Plays every battle effect once, off screen, so its shader programs can be
@@ -84,10 +89,12 @@ export async function rehearseEffects(options: {
       clearDeath(root, textures);
     }),
     () => meteorShower(scene, tweens, fx, body.clone(), blow.clone()),
-    () => bloom(scene, tweens, fx, body.clone(), true),
+    () => wizardBloom(scene, tweens, fx, body.clone(), true),
     () => poisonCut(scene, tweens, fx, body.clone()),
-    () => flamingArrow(scene, tweens, fx, from.clone().setY(floor + 1), body.clone()),
-    () => throwSpear(scene, tweens, held, body.clone()),
+    () => arrowVolley({ scene, tweens, fx, source: from.clone().setY(floor + 1), target: body.clone(), floor, body: victim }),
+    // Through a stand-in body (no bones: pinned to the group); blood, drips and splashes.
+    () => spearImpale({ scene, tweens, fx, held, victim: { container: victim, visual: victim }, floor,
+      particles: options.particles }),
     () => fallingSword(scene, tweens, fx, at.clone(), true, 0.45),
     () => holyLight(scene, tweens, fx, at.clone()),
     () => venomDrip(scene, tweens, fx, tip, 0.4),
@@ -100,6 +107,8 @@ export async function rehearseEffects(options: {
     () => boulderThrow({ scene, tweens, fx, hooks, figure, root: from.clone(), target: body.clone(),
       floor, clip: 0, particles: options.particles }),
     () => windUpBlast(scene, tweens, body.clone(), SPELL_LOOK.w, 1),
+    () => hurlFireball({ scene, tweens, look: SPELL_LOOK.b, size: 0.5, source: () => from.clone().setY(floor + 1.2),
+      aim: body.clone(), floor, light: null, particles: options.particles, leader: false }),
     () => bladeTrail(scene, tweens, tip, 0.3, false),
     () => spawnSlash(scene, tweens, body.clone(), { color: 0xffffff, size: 0.8, tilt: 0.7 }),
     () => spawnGroundWave(scene, tweens, at.clone(), { color: 0xffffff, radius: 1.3, height: floor + 0.03, echo: true }),
@@ -110,6 +119,8 @@ export async function rehearseEffects(options: {
     () => spikeWalls({ scene, tweens, fx, ground: at.clone(), across: blow.clone(), slamAt: 0.7, gore: 0x5f7d1c,
       particles: options.particles }),
     () => handSpears(scene, tweens, fx, { figure, target: () => body.clone(), impact: 0.4, hooks }),
+    // The Templar knight's war-horse: coat, hair, cloth, leather and iron through its reveal rim.
+    () => rehearseSteed(scene, tweens),
     () => {
       const orb = new SpellOrb(SPELL_LOOK.w, 0.5, null);
       orb.group.position.copy(body);

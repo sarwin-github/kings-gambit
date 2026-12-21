@@ -23,8 +23,11 @@ import { SpellSparks, windUpBlast, bladeTrail } from "./combatEffects";
 import { robotVolley, atomicCloud } from "./robotVolley";
 import { robotKnives } from "./robotKnives";
 import { robotImpact } from "./robotImpact";
-import { throwSpear, meteorShower, METEOR_DURATION, bloom, flamingArrow, poisonCut, fallingSword, holyLight, venomDrip, venomThroes, toxicPool, flippedSlab, rockfall } from "./royalSpells";
+import { meteorShower, METEOR_DURATION,poisonCut, fallingSword, holyLight, venomDrip, venomThroes, toxicPool, flippedSlab, rockfall } from "./royalSpells";
+import { arrowVolley } from "./arrowVolley";
+import { spearImpale } from "./spearImpale";
 import { lightningStrike, tomePoint } from "./wizardLightning";
+import { wizardBloom } from "./wizardBloom";
 import { boulderThrow, HEAVE } from "./boulderThrow";
 import { fallingSpikes } from "./fallingSpikes";
 import { rootVines } from "./rootVines";
@@ -38,6 +41,7 @@ import { disposeSurfaces } from "./detail";
 import { readReviewState } from "./reviewState";
 import { armies, type Lineup } from "../core/armies";
 import { SPELL_LOOK, SpellLightPool, SpellOrb } from "./spells";
+import { hurlFireball } from "./fireballFx";
 import { disposeStrikeAssets, spawnGroundWave, spawnPillar, spawnSlash } from "./strikes";
 import { disposeMeteorAssets } from "./fallingRock";
 import {
@@ -53,6 +57,7 @@ import { Ease, type Easing, TweenManager, wait } from "./tween";
 import { keepShaderPrograms } from "./shaderCache";
 import { finishArmyDeath } from "./armyDeath";
 import { rehearseEffects } from "./effectRehearsal";
+import { TemplarStable } from "./templarSteed";
 
 /**
  * In-game light on top of each map's staging: the maps were balanced as
@@ -533,6 +538,8 @@ export class SceneEngine {
   private beatTimeouts = 0;
   /** Pose overrides that must run after every mixer has posed its skeleton this frame. */
   private readonly poseHooks = new Set<PoseHook>();
+  /** The Templar knights' war-horses, one per side, shown only while a knight moves (templarSteed.ts). */
+  private readonly stable = new TemplarStable();
   /** True wall time of the last capture beat's visual performance, in ms. */
   private lastBeatMs = 0;
   /** Longest capture beat observed this session, in ms. */
@@ -1738,7 +1745,8 @@ export class SceneEngine {
         }
       } else {
         const approach = squareToWorld(event.from);
-        await this.glide(piece, from, to, event.kind === "n");
+        // No horse here: the knight would ride into a victim still standing on the square.
+        await this.glide(piece, from, to, event.kind === "n", 1, false);
         this.strikeImpact(strikeSquare, 0.8);
         await this.crumble(victim, approach);
       }
@@ -1853,7 +1861,7 @@ export class SceneEngine {
    * @param hurry cadence multiplier — above 1 the figure presses forward, which
    *   is what a charge into a standoff needs.
    */
-  private async glide(piece: PieceView, from: THREE.Vector3, to: THREE.Vector3, arc: boolean, hurry = 1) {
+  private async glide(piece: PieceView, from: THREE.Vector3, to: THREE.Vector3, arc: boolean, hurry = 1, ride = true) {
     const settings = QUALITY_SETTINGS[this.preset];
     const distance = from.distanceTo(to);
     const gait = GAITS[piece.kind];
@@ -1872,7 +1880,7 @@ export class SceneEngine {
       ? THREE.MathUtils.clamp(steps / cadence, 0.34, armored ? 1.24 : this.lineup ? 0.95 : 2.4)
       : Math.min(0.72, 0.24 + distance * 0.055) / hurry;
     const trails = settings.captureParticles >= 34 && distance > TILE * 0.6;
-    if (arc) return this.leap(piece, from, to, time, onFoot ? clip : null, hurry, trails);
+    if (arc) return this.leap(piece, from, to, time, onFoot ? clip : null, hurry, trails, ride);
 
     // The realised cadence, after the clamp — this is what the legs must match.
     const stepRate = steps / time;
@@ -1954,8 +1962,33 @@ export class SceneEngine {
     clip: "walk" | "run" | null,
     hurry: number,
     trails: boolean,
+    ride = true,
   ): Promise<void> {
     const gait = GAITS[piece.kind];
+    // The Templar knight rides its board move: mounted for the jump, on foot
+    // again on its square (templarSteed.ts). Never a charge into a fight.
+    if (ride && clip && hurry === 1 && this.lineup?.[piece.color] === "templars" && piece.kind === "n" &&
+      this.stable.canRide(piece)) {
+      const generation = this.boardGeneration;
+      try {
+        await this.stable.ride({
+          scene: this.scene, tweens: this.tweens, fx: this.effects, hooks: this.poseHooks, rider: piece,
+          from, to, floor: BOARD_TOP, dust: trails,
+          hoof: (at, volume) => audio.footstep({ pan: this.stereoPan(at), timbre: gait.timbre, volume: gait.volume * volume,
+            jitter: this.strikeRng.signed(0.08) }),
+          // A new game, the flat tactical view or teardown ends the ride at once.
+          stale: () => this.disposed || this.tactical || generation !== this.boardGeneration,
+        });
+      } catch (error) {
+        console.warn("[scene] knight's ride failed", error);
+      }
+      piece.container.position.copy(to);
+      piece.container.quaternion.identity();
+      piece.setSquash(0);
+      piece.setAirborne(false);
+      this.shake.add(0.05);
+      return;
+    }
     const height = 0.5 + from.distanceTo(to) * 0.1;
     const crouch = 0.14 / hurry;
     const flight = Math.max(0.3, time - 0.1 / hurry);
@@ -2406,13 +2439,16 @@ export class SceneEngine {
     });
 
     // Give the collapse space. The last stride can overlap the fading embers.
+    // A Templar's death (skeleton to dust, templarDust.ts) plays out in full first.
+    const fallen = this.lineup?.[victim.color] === "templars" && !this.tactical && victim.hasAnimations ? this.banish(victim, blow) : null;
+    if (fallen) await fallen;
     const advance = async () => {
-      if (this.lineup?.[victim.color] && !this.tactical && victim.hasAnimations)
+      if (!fallen && this.lineup?.[victim.color] && !this.tactical && victim.hasAnimations)
         await wait(.82);
       if (!this.disposed && attacker.container.parent)
         await this.glide(attacker, standoff, home ?? to, false, 1.5);
     };
-    await Promise.all([this.banish(victim, blow), advance()]);
+    await Promise.all([fallen ?? this.banish(victim, blow), advance()]);
     audio.play("place", 0.5);
   }
 
@@ -2607,14 +2643,22 @@ export class SceneEngine {
       if (crusher) void spawnGroundWave(this.scene, this.tweens, victimSpot, { color: 0xb8a58a, radius: 1.6, height: BOARD_TOP + 0.03 });
     } else if (spear) {
       audio.bladeWhoosh({pan:this.stereoPan(from),volume:0.82,weight:0.58,delay:0});
-      const hit = await throwSpear(this.scene, this.tweens, spear, impact);
+      // Run through the chest and left in the body; it bleeds out of the back (spearImpale).
+      const hit = await spearImpale({ scene: this.scene, tweens: this.tweens, fx: this.effects, held: spear, victim,
+        floor: BOARD_TOP, fluid: fluidFor(this.lineup?.[victim.color]), particles: QUALITY_SETTINGS[this.preset].captureParticles });
       if (!hit || this.beat !== activeBeat || victim.isSlain) return;
       this.strikeImpact(strikeSquare, 1.32);
       audio.play("capture", 1);
-      this.effects.spawnBurst(impact, 0xffd997, 18, {speed: 3.1, life: 0.21, radius: 0.045, size: 0.05});
     } else if (archer) {
       audio.bladeWhoosh({ pan:this.stereoPan(from), volume:0.6, weight:0.2, delay:0 });
-      await flamingArrow(this.scene, this.tweens, this.effects, attacker.castOrigin(), impact);
+      // A volley of fire arrows; the lofted first one lands last, in the chest (arrowVolley).
+      const fluid = fluidFor(this.lineup?.[victim.color]);
+      const hit = await arrowVolley({ scene: this.scene, tweens: this.tweens, fx: this.effects,
+        source: attacker.castOrigin(), target: impact, floor: BOARD_TOP, body: victim.container,
+        gore: fluid === "oil" ? 0x14110d : fluid === "ichor" ? 0x3c4f10 : undefined,
+        onLoose: (at, i) => { if (i) audio.bladeWhoosh({ pan: this.stereoPan(at), volume: 0.32, weight: 0.15, delay: 0 }); },
+        onHit: (at, kind) => audio.impactBoom({ pan: this.stereoPan(at), timbre: kind === "floor" ? "steel" : "earth", volume: 0.12 }) });
+      if (!hit || this.beat !== activeBeat || victim.isSlain) return;
       this.strikeImpact(strikeSquare,0.84);
       audio.play("capture",0.67);
       this.effects.spawnFlash(impact,1.4,0.17);
@@ -2658,7 +2702,7 @@ export class SceneEngine {
       if (!await flight || !charging || !await charging || this.beat !== activeBeat || victim.isSlain) return;
     } else if (flower) {
       audio.spellCast({ pan: this.stereoPan(impact), volume: 0.8 });
-      if (!await bloom(this.scene, this.tweens, this.effects, impact, attacker.color === "w",prime)) return;
+      if (!await wizardBloom(this.scene, this.tweens, this.effects, impact, attacker.color === "w",prime)) return;
     } else if (knifer) {
       // Four knives, hand over hand; the last one takes the square.
       const hit = await robotKnives(this.scene,this.tweens,this.effects,attacker.visual,
@@ -2714,7 +2758,8 @@ export class SceneEngine {
       if (this.beat !== activeBeat || victim.isSlain) return;
       this.strikeImpact(strikeSquare, 1);
       audio.play("capture", 0.8);
-      this.effects.spawnFlash(impact, 2.8, 0.24);
+      // Kept small: the fireball's own splash (fireballFx) carries the impact.
+      this.effects.spawnFlash(impact, 1.5, 0.18);
       this.effects.spawnBurst(impact, 0xff7a24, 30, { speed: 3, life: 0.55, radius: 0.15, size: 0.08 });
       this.effects.spawnSmoke(impact, { count: 6, scale: 0.3, growth: 2, life: 1, rise: 0.6, radius: 0.2, color: 0x5a3622, opacity: 0.55 });
       this.shake.add(0.35);
@@ -2823,9 +2868,11 @@ export class SceneEngine {
   }
 
   /**
-   * One bolt: a flat, fast arc from the staff to the target's chest, shedding
-   * embers and a thin trail of smoke the whole way. Longer shots take
-   * proportionally longer, so the distance across the board is felt.
+   * One bolt: fire swells on the staff head (FIREBALL_IGNITE), then a flat,
+   * fast arc to the target's chest, shedding flame, smoke and embers the whole
+   * way. Longer shots take proportionally longer, so the distance across the
+   * board is felt. Resolves as the ball lands; its splash plays on behind the
+   * caller's impact (fireballFx).
    *
    * A `leader` is one of the smaller balls the sorceress sends ahead of the
    * killing bolt — it is thrown off-centre, breaks on the body on its own and
@@ -2850,77 +2897,28 @@ export class SceneEngine {
       .addScaledVector(side, this.strikeRng.signed(0.25))
       .setY(target.y + (this.strikeRng.next() - 0.4) * 0.3);
     }
-    const distance = start.distanceTo(aim);
-    const flight = THREE.MathUtils.clamp(distance * 0.1, 0.22, 0.62);
-    const lift = 0.1 + distance * 0.05;
-    const motes = Math.max(3, Math.round(settings.captureParticles * 0.16 * (leader ? 0.6 : 1)));
-    const smoking = settings.captureParticles >= 34 && !leader;
-
-    // Only the killing bolt lights the hall: the leaders it is sent ahead of
-    // would be fighting over the same three slots for a few frames each.
-    const orb = new SpellOrb(look, size, leader ? null : this.spellLights.acquire(look.light, 4.6));
-    orb.group.position.copy(start);
-    orb.setIntensity(1);
-    this.scene.add(orb.group);
-
     audio.spellCast({ pan: this.stereoPan(start), volume: leader ? 0.5 : 1 });
-    this.shake.add(leader ? 0.04 : 0.08);
-
-    const at = new THREE.Vector3();
-    let nextTrail = 0;
-    try {
-      await this.tweens.to({
-        duration: flight,
-        easing: Ease.linear,
-        onUpdate: (t) => {
-          at.lerpVectors(start, target, t);
-          at.y += Math.sin(Math.PI * t) * lift;
-          orb.group.position.copy(at);
-          // It tightens and brightens as it closes on the body.
-          orb.setIntensity(1 + t * 0.4);
-          orb.animate(this.elapsed);
-          if (t >= nextTrail) {
-            nextTrail += 0.1;
-            this.effects.spawnBurst(at.clone(), look.ember, motes, {
-              speed: 0.7,
-              life: 0.65,
-              gravity: -0.4,
-              radius: 0.12,
-              size: 0.09,
-              growth: 0.35,
-              drag: 2.2,
-              rise: 0.1,
-            });
-            if (smoking) {
-              this.effects.spawnSmoke(at.clone(), {
-                count: 2,
-                radius: 0.12,
-                scale: 0.32,
-                growth: 2.6,
-                life: 0.6,
-                speed: 0.25,
-                rise: 0.18,
-                color: 0x8a7d6e,
-                opacity: 0.22,
-              });
-            }
-          }
-        },
-      });
-    } finally {
-      orb.dispose();
-    }
+    // The ball itself, its trail and its splash (fireballFx). Only the killing
+    // bolt lights the hall: the leaders it is sent ahead of would be fighting
+    // over the same three slots for a few frames each.
+    const landed = await hurlFireball({
+      scene: this.scene,
+      tweens: this.tweens,
+      look,
+      size,
+      source: () => attacker.castOrigin(),
+      aim,
+      floor: BOARD_TOP,
+      light: leader ? null : this.spellLights.acquire(look.light, 4.6),
+      particles: settings.captureParticles,
+      leader,
+      onLaunch: () => this.shake.add(leader ? 0.04 : 0.08),
+    });
 
     // A leader breaks on its own: a small clap of fire, no square taken.
-    if (leader) {
+    if (leader && landed) {
       audio.spellImpact({ pan: this.stereoPan(aim), volume: 0.4 });
-      this.effects.spawnFlash(aim, 1.5, 0.2);
-      this.effects.spawnBurst(aim, look.core, Math.round(settings.captureParticles * 0.35), {
-        speed: 2.8,
-        life: 0.45,
-        gravity: 1.8,
-        radius: 0.12,
-      });
+      this.effects.spawnFlash(aim, 1.1, 0.16);
       this.shake.add(0.14);
     }
   }
@@ -5105,6 +5103,7 @@ export class SceneEngine {
     this.pieces.clear();
     this.captured = [];
     this.blood.dispose();
+    this.stable.dispose();
     this.effects.dispose();
     this.impact.dispose();
     this.spellLights.dispose();
