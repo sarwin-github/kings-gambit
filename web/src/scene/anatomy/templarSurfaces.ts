@@ -767,7 +767,7 @@ export function plateSurfaces(harness?: T.BufferGeometry): PlateSurfaces | null 
       // Leave the neutral maps: the material still renders.
     }
   };
-  image.src = "/portraits/plate.webp";
+  image.src = import.meta.env.BASE_URL + "portraits/plate.webp";
   return plate;
 }
 

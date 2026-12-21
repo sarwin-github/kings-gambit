@@ -14,7 +14,7 @@ function texture(id: Portrait, repaint?: () => void) {
   if (typeof document === "undefined") return null;
   let map = maps.get(id);
   if (!map) {
-    map = new T.TextureLoader().load("/portraits/" + id + ".webp", () => {
+    map = new T.TextureLoader().load(import.meta.env.BASE_URL + "portraits/" + id + ".webp", () => {
       listeners.get(id)?.forEach((fn) => fn());
       listeners.delete(id);
     });

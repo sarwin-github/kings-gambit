@@ -286,7 +286,7 @@ export function faceRelief(id: string): Shared | null {
       // Leave it flat: the face still renders.
     }
   };
-  image.src = "/portraits/" + id + ".webp";
+  image.src = import.meta.env.BASE_URL + "portraits/" + id + ".webp";
   return tex;
 }
 

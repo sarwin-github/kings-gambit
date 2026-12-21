@@ -128,7 +128,7 @@ function source(id: string) {
         const img = new Image();
         img.onload = () => resolve(img);
         img.onerror = reject;
-        img.src = "/portraits/" + id + ".webp";
+        img.src = import.meta.env.BASE_URL + "portraits/" + id + ".webp";
       })),
     );
   return p;
