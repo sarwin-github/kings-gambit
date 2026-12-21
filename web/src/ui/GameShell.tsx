@@ -16,6 +16,7 @@ import { OnlineBridge } from "../net/onlineBridge";
 import type { ConnectionStatus } from "../net/onlineClient";
 import { normaliseRoomCode } from "../net/protocol";
 import { OnlineLobby, type OnlineSession } from "./OnlineLobby";
+import { ONLINE_PLAY } from "../net/onlineFeature";
 import { ReplayBar } from "./ReplayBar";
 import { SettingsPanel, type GameSettings } from "./SettingsPanel";
 import { useGameSnapshot } from "./useGameSnapshot";
@@ -90,7 +91,7 @@ export function GameShell() {
     if (typeof window === "undefined") return null;
     try {
       const code = new URLSearchParams(window.location.search).get("room");
-      if (!code) return null;
+      if (!code || !ONLINE_PLAY) return null;
       const clean = normaliseRoomCode(code);
       return clean.length === 5 ? clean : null;
     } catch {

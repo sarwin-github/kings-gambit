@@ -7,7 +7,7 @@ Start here, then open the map you need:
 - **[docs/agents/FEATURE_MAP.md](docs/agents/FEATURE_MAP.md)**: what each feature is and which files and symbols own it. It covers settings, armies, maps, keys, URL params and commands.
 - **[docs/agents/BEHAVIOR_MAP.md](docs/agents/BEHAVIOR_MAP.md)**: what happens at runtime, in order. It covers boot, a move, a capture, the kill style per army and rank, clocks, camera, replay, online play, invariants and known gaps.
 
-`README.md` is partly stale (dev port, default map, number of maps). When it disagrees with these maps or the code, trust the code.
+`README.md` is the player-facing overview. When it disagrees with these maps or the code, trust the code.
 
 ## Layout
 

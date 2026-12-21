@@ -1,15 +1,18 @@
 # King's Gambit — Medieval 3D Chess
 
-A cinematic 3D chess game in the browser. Two rival civilisations — a medieval European
-**Ivory Kingdom** and a Mesoamerican **Sun Empire** — face each other as sculpted, rigged
-characters that glide, strike, scream and burn away into dust on a marble-and-basalt board.
+A browser chess game where every piece is a rigged 3D character and every capture is a short
+battle. Pick two of four armies — **Wizards**, **Robots**, **Templar Knights** and **Monsters** —
+and watch them march, cast, shoot, stab and drag each other into the ground on a board set in
+one of eight battlegrounds.
 
-Built with **Vite + React 19 + TypeScript + three.js**, [chess.js](https://github.com/jhlywa/chess.js)
-for the rules, and a **Web Worker** search engine for the computer opponent. No backend, no
-account, no build-time asset pipeline — it is a static site.
+Built with **Vite + React 19 + TypeScript + three.js 0.185**, [chess.js](https://github.com/jhlywa/chess.js)
+for the rules, and a **Web Worker** search engine for the computer opponent. It builds to a
+static site.
 
 ```bash
-cd web && bun install && bun run dev
+cd web
+npm install
+npm run dev -- --host 127.0.0.1 --port 5186 --strictPort
 ```
 
 ---
@@ -20,16 +23,15 @@ cd web && bun install && bun run dev
 - [Quick start](#quick-start)
 - [Controls](#controls)
 - [Game modes](#game-modes)
+- [Armies](#armies)
+- [Battles](#battles)
 - [Battlegrounds](#battlegrounds)
+- [Settings](#settings)
+- [The computer opponent](#the-computer-opponent)
 - [Project structure](#project-structure)
 - [Architecture](#architecture)
-- [The computer opponent](#the-computer-opponent)
-- [Graphics presets](#graphics-presets)
-- [Character animation](#character-animation)
-- [Swapping in your own models](#swapping-in-your-own-models)
-- [Audio](#audio)
 - [Scripts](#scripts)
-- [Browser support](#browser-support)
+- [Developer tools](#developer-tools)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -37,376 +39,226 @@ cd web && bun install && bun run dev
 
 ## Features
 
-- **Full chess rules** — castling, en passant, promotion, check, checkmate, stalemate,
-  threefold repetition, the fifty-move rule and insufficient material, all via chess.js.
-- **Rigged 3D characters, not chess pieces** — twelve sculpts (six per army), each with
-  `idle`, `walk`, `attack` and `death` skeletal clips, plus weapons, shields and a floating
-  rank crest.
-- **Figures march, they do not slide** — a moved piece turns to face its destination, walks
-  the distance on its own legs at the cadence of its rank, and squares up again on arrival.
-  Knights keep the leap, running through the air and landing on both feet.
-- **Synthesised footsteps on the stride clock** — every footfall is fired by the same clock
-  that retimes the walk cycle, so sound, grit puff and foot all land together: scuffs for
-  footsoldiers, leather for the clergy, plate for the tower guardians, a slow deliberate
-  tread for the crown.
-- **Cinematic captures** — the camera punches in, the attacker strikes on the hit frame,
-  sparks fly, the screen shakes, and the defender **burns away from the soles upward**
-  through a ragged edge of light, shedding motes that drift off (cold soul-light for the
-  Kingdom, live embers for the Empire).
-- **A blow that scales with rank** — the footsoldier stabs and moves on; the rider cuts on the
-  charge and leaves an arc of steel hanging in the air; the tower guardian's hammer sends a
-  wave rolling across the stone and the hall keeps shaking afterwards; the crown drops a
-  **column of light on the condemned**, rings a bell over it, and executes it in gold. Each
-  rank has its own lens punch, hitstop, swing weight and aftershock.
-- **Casters kill at range** — the queen and the mage never close the distance. They level the
-  staff from their own square, gather fire at the crystal, and throw it down the line: it
-  lights the hall as it flies, breaks open on the body, and only once the corpse has burned
-  away do they walk the whole distance and take the square. The mage throws **one** bolt; the
-  sorceress throws a **volley of three** and leaves a ring of fire burning on the square (cold
-  witchfire for the Kingdom, sunfire for the Empire).
-- **Twelve death cries** — one recorded voice per rank per army, panned to where the body is
-  on screen, ducking the music for a beat and pitch-jittered so no two deaths sound alike.
-- **Four battlegrounds** that relight the whole world — sky, haze, stone colour, tile
-  contrast, fires, birds, siege engines and the film grade.
-- **2D tactical view** — one key lifts the camera straight overhead and flattens every figure
-  into a stamped counter, so nothing can hide a square. Selection and moving keep working.
-- **Three engine strengths** running off the main thread, so the render loop never blocks.
-- **Showcase / attract mode** — let two engines duel on their own with pace control, pause,
-  auto-rematch, and a clean capture view with the entire interface hidden.
-- **Auto-detected graphics presets** (Low → Ultra) with an automatic step-down if the
-  measured frame rate stays low, plus WebGL context-loss recovery.
-- **Chess clocks**, undo, resign, flip board, copyable PGN, captured tray with material score.
+- **Full chess rules** via chess.js: castling, en passant, promotion, check, checkmate,
+  stalemate, threefold repetition, the fifty-move rule and insufficient material.
+- **Four armies, every figure built in code.** No model files: each of the 24 characters is
+  modelled, skinned, textured and animated procedurally, with its own weapon, hold and gait.
+- **Every capture is a fight.** Melee ranks walk up and strike; casters and gunners kill from
+  their own square. Each army and rank has its own kill — lightning, meteors, rockfall, spear
+  throws, flaming arrows, robot volleys, boulders, spike walls and more.
+- **Army-specific deaths.** Wizards are dragged into a hellmouth by clawed hands, robots and
+  monsters shatter in their hit pose, Templars kneel and fade.
+- **Checkmate finale.** The mated king fights back with its army's royal attack, then the piece
+  that delivered mate kills it with its own capture move.
+- **Full-game replay** with play/pause, step, seek and 0.5×–4× speed. Battles replay in full.
+- **Kill zoom** (optional): the camera frames both fighters during a capture.
+- **Eight battlegrounds**, from the default Wildwood forest to a Rune Hall and a swamp.
+- **2D tactical view**: one key lifts the camera overhead and flattens the figures into counters.
+- **Seven engine levels**, from Beginner to Expert, searching off the main thread.
+- **Showcase mode**: two engines duel with pace control, pause, camera orbit and auto-rematch.
+- **Graphics presets** (Low → Ultra), auto-detected, with an automatic step-down when the
+  frame rate stays low.
+- Chess clocks, undo, resign, camera presets, a move record with copyable PGN, and a victory card.
 
 ## Quick start
 
-Requires **Node 20+**. [Bun](https://bun.sh) is recommended; npm/pnpm work too.
+Requires **Node 20+**.
 
 ```bash
-git clone <your-fork-url>
-cd <repo>/web
+git clone https://github.com/sarwin-github/kings-gambit.git
+cd kings-gambit/web
 
-bun install
-bun run dev        # http://localhost:5173
-bun run build      # production bundle in web/dist/
-bun run preview    # serve the built bundle
+npm install
+npm run dev -- --host 127.0.0.1 --port 5186 --strictPort   # the port the team uses
+npm run build                                               # production bundle in web/dist/
+npm run preview                                             # serve the built bundle
 ```
 
-The build output in `web/dist/` is a plain static site — drop it on GitHub Pages, Netlify,
-Cloudflare Pages or any static host. No environment variables are required to run the game.
+Plain `npm run dev` serves on port 8080 (set in `vite.config.ts`). `web/dist/` is a static site;
+to host it under a sub-path (for example a GitHub Pages project site), build with
+`PUBLIC_BASE=/<repo>/`.
 
 ## Controls
 
 | Action | Input |
 | --- | --- |
 | Orbit / zoom | Drag, mouse wheel (one-finger drag and pinch on touch) |
-| Select a figure | Click it — legal squares glow green, captures red |
-| Move | Click a highlighted square (click the figure again to deselect) |
-| Promotion | Pick one of the four figures rotating on pedestals |
-| Camera presets | Ivory / Obsidian / Overhead / Cinematic buttons in the HUD |
-| Skip the intro | Click anywhere during the opening sweep |
-| Settings | Gear icon — battleground, graphics preset, capture cinematics, board swing, sound |
+| Select a figure | Click it — legal squares light up, captures in red |
+| Move | Click a highlighted square |
+| Promotion | Pick one of the four figures |
+| Camera presets | Camera menu in the HUD |
+| Settings | Gear icon |
 
-Keyboard shortcuts (ignored while typing in a field):
+Keyboard shortcuts (only while playing, ignored while typing):
 
 | Key | Action |
 | --- | --- |
 | `F` | Flip the camera to the other side |
 | `T` | Toggle the 2D tactical view |
-| `C` | Toggle cinema mode (hide the entire interface) |
-| `Space` | Pause / resume playback in showcase mode |
-| `Esc` | Close the settings panel |
+| `C` | Cinema mode (hide the interface) |
+| `H` | Move record |
+| `O` | Showcase camera orbit on/off |
+| `Space` | Pause the showcase; play/pause a replay |
+| `←` / `→` | Replay: previous / next move |
+| `Home` / `End` | Replay: opening / final move |
+| `Esc` | Leave the replay; close settings and menus |
 
 ## Game modes
 
 | Mode | What it is |
 | --- | --- |
-| **Player vs Computer** | Pick your colour, an engine strength and an optional clock |
-| **Two players** | Hotseat on one screen; the camera swings round between turns (switchable) |
-| **Showcase** | Two engines duel on their own — per-side strength, 0.5×–4× pace, auto-rematch |
+| **Computer** | Pick your colour, an engine level and an optional clock |
+| **2 Players** | Hotseat on one screen; the camera swings round between turns (switchable) |
+| **Showcase** | Two engines duel on their own — per-side level, 0.5×–4× pace, auto-rematch |
 | **Attract** | Leave the menu alone for 30 seconds and a showcase duel starts behind it |
 
-Clocks: none, 5, 10 or 15 minutes, drawn as draining hourglasses.
+Before each match you pick an army for each side (default: Wizards vs Monsters). Clocks:
+none, 5, 10 or 15 minutes. When a game ends, the victory card offers a rematch, the menu, or a
+replay of the whole game.
+
+## Armies
+
+| Army | Look and weapons |
+| --- | --- |
+| **Wizards** | Robed casters with staffs; the knight carries a tome, the bishop a fireball, the rook pebbles, the king orbs and regalia, the queen a gown and flowers |
+| **Robots** | Machined bodies with a glowing chest core; guns on every rank, throwing knives for the knight |
+| **Templar Knights** | Armour, capes and shields; swords, a war spear, a bow and quiver, a hammer; a veiled queen with sword and candle |
+| **Monsters** | Hide and horns; summoners and brawlers — the rook moves like an ape, the queen has wings |
+
+## Battles
+
+Who fights at range and who closes the distance depends on the army:
+
+| Army | Ranged | Melee |
+| --- | --- | --- |
+| Wizards | every rank | — |
+| Robots | every rank | — |
+| Templar Knights | knight, bishop | pawn, rook, queen, king |
+| Monsters | knight, bishop, rook, king | pawn, queen |
+
+Each army and rank has its own kill:
+
+| Army | Pawn | Knight | Bishop | Rook | Queen | King |
+| --- | --- | --- | --- | --- | --- | --- |
+| Wizards | fireball | lightning | meteor shower | rockfall | bloom | holy light |
+| Robots | volley | knives | volley | volley | volley + atomic cloud | volley |
+| Templar Knights | blade | thrown spear | flaming arrow | hammer | blade + venom | blade + falling sword |
+| Monsters | slab flip | falling spikes | root vines | boulder throw | floor spikes | spike walls |
+
+The camera punches in, the hit lands with hit-stop and shake, and the victim dies its army's
+death. Captured figures leave the board. Turn **Capture cinematics** off in Settings for quick
+captures.
 
 ## Battlegrounds
 
-Switchable at any time from the camera menu or Settings; each one is a complete relight.
-
 | Id | Name | Look |
 | --- | --- | --- |
-| `jungle` | **Sun Temple** (default) | Rainforest clearing, jade canopy, drifting pollen, two gold-crowned step pyramids |
-| `dawn` | **Dawn Court** | Golden morning light, pale sky, warm stone — highest legibility |
-| `frost` | **Frostfall** | Overcast snowfield, cold flat light, hardest contrast on the sculpts |
-| `dusk` | **Siege at Dusk** | The original torch-lit siege — moodiest, heaviest bloom |
+| `forest` | **Wildwood** (default) | Realistic forest clearing |
+| `jungle` | **Sun Temple** | Rainforest canopy and step pyramids |
+| `dawn` | **Dawn Court** | Golden morning light, warm stone |
+| `frost` | **Frostfall** | Overcast snowfield, cold light |
+| `dusk` | **Siege at Dusk** | Torch-lit siege with siege engines |
+| `machine` | **Machine Ruins** | Wrecks, sentries and riveted steel tiles |
+| `arcane` | **Rune Hall** | Torchlit castle and rune-inlaid stone |
+| `marsh` | **Hollow Mire** | Swamp creatures, drifting water, wet slate |
+
+Switch at any time from Settings or the camera menu.
+
+## Settings
+
+| Setting | Default |
+| --- | --- |
+| Graphics preset | auto-detected (picking one pins it) |
+| Battleground | Wildwood |
+| Capture cinematics | on |
+| Kill zoom | off |
+| Rotate board between turns (2 players) | on |
+| Rank badges | on |
+| Brightness | 100% |
+| Sound | muted until turned on |
+
+## The computer opponent
+
+| Level | Name | Plays like |
+| --- | --- | --- |
+| Beginner | Page | Random legal moves |
+| Easy | Squire | Favours captures, spots mate in one |
+| Medium | Knight | Considers your reply |
+| Skilled | Captain | Checks for counter-captures before trading |
+| Advanced | Commander | Three half-moves ahead, with some variety |
+| Hard | Warlord | Three half-moves plus tactical exchanges |
+| Expert | Grandmaster | Deeper search, follows capture sequences |
+
+The search runs in `web/src/ai/engine.worker.ts`; a stale search is cancelled whenever the
+position changes, so undo and resign are instant.
 
 ## Project structure
 
 ```
 .
-├── rork.json               workspace manifest (one app: web/)
-├── scripts/
-│   └── rewrite-commit-messages.sh
+├── AGENTS.md, CLAUDE.md    guide for coding agents
+├── docs/agents/            feature map and behavior map (where things live, what runs when)
+├── server/                 WebSocket relay for online play (online play is switched off for now)
 └── web/
-    ├── index.html
-    ├── public/             icon, favicon, robots.txt (drop local .glb models here)
+    ├── index.html, figure-lab.html
+    ├── public/             gallery images, realm textures, icons
+    ├── tools/              QA, perf, gate and bake scripts
     └── src/
-        ├── core/           chess state — never imports three.js
-        │   ├── gameController.ts   owns chess.js, clocks, undo, AI turns, snapshots
-        │   ├── types.ts            MoveEvent, GameSnapshot, LedgerMove, …
-        │   └── emitter.ts          tiny typed event emitter
-        ├── ai/
-        │   ├── engine.worker.ts    negamax + alpha-beta + quiescence + iterative deepening
-        │   └── aiClient.ts         main-thread handle, cancels stale searches
-        ├── scene/          three.js only
-        │   ├── sceneEngine.ts      renderer, camera, interaction, move animation, cinematics
-        │   ├── environment.ts      hall, lighting, torches, particles, PMREM environment
-        │   ├── arena.ts            the four battleground looks and their ordering
-        │   ├── battlefield.ts      siege props, camps, fires, birds
-        │   ├── jungle.ts           canopy, palms, vines, pollen for the Sun Temple
-        │   ├── board.ts            tiles, base, engraved labels, highlight pool
-        │   ├── pieces.ts           rigged GLB loading, clips, faction materials, mixers
-        │   ├── weapons.ts          procedural arms, shields and staves per rank
-        │   ├── rankBadges.ts       floating heraldic crests
-        │   ├── effects.ts          particle bursts, flashes, dissolve, camera shake
-        │   ├── postfx.ts           EffectComposer pipeline (bloom, SSAO, DOF, grade, SMAA)
-        │   ├── textures.ts         procedural marble, basalt, bronze, cloth
-        │   ├── quality.ts          graphics presets + auto-detection
-        │   └── tween.ts            promise-based tween engine
-        ├── ui/             React + CSS overlay (menu, HUD, ledger, settings, game over)
-        ├── audio/          Web Audio mixer with layered score stems
-        ├── assets/         URLs of the generated models and audio
-        └── components/ui/  shadcn/ui primitives
+        ├── core/           rules and state (GameController, types, combatMachine) — no three.js
+        ├── ai/             search engine worker
+        ├── scene/          three.js: SceneEngine, figures, rigs, battles, effects, maps, post-processing
+        │   └── anatomy/    figure detail passes: hands, clothing, grading, bakes
+        ├── ui/             React overlay: menu, army picker, HUD, settings, replay bar, victory card
+        ├── audio/          Web Audio mixer, synthesised footsteps and impacts
+        └── net/            online client and protocol (inactive)
 ```
+
+For a file-by-file guide, read [docs/agents/FEATURE_MAP.md](docs/agents/FEATURE_MAP.md) and
+[docs/agents/BEHAVIOR_MAP.md](docs/agents/BEHAVIOR_MAP.md).
 
 ## Architecture
 
-Rendering is fully decoupled from the rules: **the chess core emits events and the scene
-subscribes to them.** Nothing in `src/core` imports three.js, so the game logic is testable
-headlessly and the renderer is replaceable.
+Rendering is decoupled from the rules: **the chess core emits events and the scene subscribes
+to them.** Nothing in `web/src/core` imports three.js.
 
-### Move flow
-
-1. The player (or the worker) produces a move → `GameController.tryMove`.
-2. chess.js validates it and the controller builds a `MoveEvent` — captures, the castling
-   rook trip, the en passant square, promotion and check flags.
-3. The controller **awaits the animator the scene registered**, so the engine never moves
-   while a figure is still gliding.
+1. A click (or the engine) produces a move → `GameController.tryMove`.
+2. chess.js applies it and the controller builds a `MoveEvent` (captures, castling, en passant,
+   promotion, check).
+3. The controller **awaits the scene's animation** under a watchdog, so the engine never moves
+   while a figure is still walking or fighting.
 4. React re-renders from the immutable `GameSnapshot` published after every change.
 
-### State
-
-There is exactly one source of truth (`GameController`). React reads it through the
-`useGameSnapshot` hook, which subscribes to the emitter and returns the latest snapshot —
-no global store, no prop drilling of game state into the scene.
-
-## The computer opponent
-
-| Difficulty | Search | Budget |
-| --- | --- | --- |
-| **Easy** — *Squire* | Random legal move, prefers captures, always takes a mate in one | instant |
-| **Medium** — *Knight* | Depth 3 negamax + alpha-beta, material + piece-square tables | 0.7 s |
-| **Hard** — *Warlord* | Depth 5 iterative deepening, MVV-LVA ordering, quiescence on captures | 3.2 s |
-
-All searches run inside `engine.worker.ts`. `aiClient.ts` cancels a stale search whenever the
-position changes, so undo and resign are instant.
-
-## Graphics presets
-
-| Preset | Post-processing | Shadow map | Particles |
-| --- | --- | --- | --- |
-| Low | none (direct render) | off | none |
-| Medium | bloom, grade, SMAA | 1024 | light |
-| High | + depth of field in cinematics | 2048 | full |
-| Ultra | + SSAO | 4096 | dense |
-
-The preset is auto-detected on first load from the GPU string, core count and device memory.
-The engine steps down one level automatically if the measured frame rate stays under 40 FPS.
-Pixel ratio is capped at 2 (1 on Low), and a lost WebGL context shows a reload prompt instead
-of a black screen.
-
-## Character animation
-
-Every figure is a rigged (skinned) character with up to five skeletal clips, declared per rank
-in `PIECE_ANIMATED_MODELS` (`src/assets/generated.ts`):
-
-| Clip | When it plays |
-| --- | --- |
-| `idle` | Looping combat stance, desynced per figure so the army does not breathe in lockstep |
-| `walk` | Looping in-place stride, retimed to the cadence of the move that is under way |
-| `run` | Looping in-place run — the knight charging through its leap (knights only) |
-| `attack` | One-shot strike the moment a capture lands — sparks, shake and clash are timed to the hit frame. For the queen and the mage the same clip is the incantation, and its hit frame is the moment the fireball is released |
-| `death` | One-shot fall played by the captured figure before it dissolves into dust |
-
-How it is wired (`src/scene/pieces.ts`):
-
-- The **rigged** GLB is the visual — the plain GLB has no skeleton, so clips bound to it do
-  nothing. Each animation GLB contributes one clip, renamed to `idle` / `walk` / `run` /
-  `attack` / `death`.
-- Every instance is cloned with `SkeletonUtils.clone` (never `Object3D.clone`) and gets its
-  own `AnimationMixer`. One-shots use `LoopOnce` + `clampWhenFinished`, and the strike
-  crossfades back to the stance on the mixer's `finished` event.
-- Clip root motion is stripped on X/Z so a figure never walks off its square; the death clip
-  keeps its motion so the fall reads properly. The locomotion clips are **in-place** cycles for
-  the same reason — board travel is owned by the container tween, so a clip carrying root
-  translation would double the distance.
-- The **Low** preset freezes the stance on its first frame (no per-frame mixer cost) — strikes
-  and deaths still play, and the figure slides instead of marching (footsteps still sound).
-- **Clips load in waves, not in one burst.** Twelve rigs × five clips is over seventy GLBs;
-  firing them at once made the browser drop requests (`TypeError: Failed to fetch`) and figures
-  silently lost their strike, so a capture looked like a piece dying untouched. The rig plus its
-  `idle` load first, then `PieceFactory.warmClips()` pulls `attack` → `death` → `walk` → `run`
-  two downloads wide, and every clip that lands is bound onto the figures already on the board
-  (`PieceView.installClip`). A capture additionally calls `ensureClip` for the attacker's strike
-  and the victim's death, so the beat waits (max 2.4 s) for its animation instead of skipping it.
-- If a strike clip is genuinely unavailable, `SceneEngine.lunge()` performs the swing by hand —
-  wind-up, twist, lean back, then the blow over the top. The tilt is held through
-  `PieceView.setStrikeTilt()` and re-applied after the mixer, which otherwise owns the pose.
-
-### Marching and footsteps
-
-`SceneEngine.glide()` owns one stride clock per move (`src/scene/sceneEngine.ts`):
-
-1. `GAITS[kind]` declares steps per square, cadence, boot timbre and loudness for the rank.
-2. `steps = tiles × stepsPerTile`, and the move's duration is `steps / cadence` — a longer
-   move takes **more steps**, not a faster slide.
-3. `PieceView.startMarch(clip, stepRate)` retimes the walk cycle so one gait cycle equals two
-   footfalls at exactly that rate, so the skeleton cannot drift out of the clock.
-4. `strideEasing()` gives the move a push-off, a constant-speed cruise and a settle. A fully
-   eased curve would leave the feet skating at both ends against a fixed cadence.
-5. Each whole step crossing fires `audio.footstep()` (panned by screen position, alternating
-   feet, pitch-jittered) plus a small grit puff at the contact point.
-
-Footsteps are fully synthesised in `src/audio/audioManager.ts` — a low body thump for the
-weight, a band-passed noise transient for the sole, and a metallic afterring for armour, one
-voice per `FootstepTimbre` (`scuff` / `leather` / `plate` / `regal`). No asset, no latency.
-
-### Strikes by rank
-
-The hand-to-hand beat is one piece of choreography — charge, square up, strike, crumble — but
-its weight is read out of `STRIKES[kind]` in `src/scene/sceneEngine.ts`, so the same code carries
-a footsoldier's stab and a royal execution. The pawn's line is the original beat and is left
-exactly as it was; everything above it is measured against it:
-
-| Rank | What is added on top of the pawn's beat |
-| --- | --- |
-| Pawn (`p`) | The baseline: 5.5° lens punch, sparks, one camera kick |
-| Knight (`n`) | Fastest charge, a crescent of steel through the body (`spawnSlash`), dust torn up along the line of the charge, a light aftershock |
-| Bishop (`b`) | Safety net only — the mage fights at range |
-| Rook (`r`) | Slowest wind-up, heaviest swing in the mix, a wave rolling out across the stone (`spawnGroundWave`) with a second echo, low-frequency slam, long aftershock |
-| Queen (`q`) | Safety net only — the sorceress fights at range |
-| King (`k`) | A column of light dropped on the condemned before the blow (`spawnPillar` + `judgementToll`), 11° lens punch, gold arc **and** gold ground wave, the longest hitstop and aftershock |
-
-The supporting visuals live in `src/scene/strikes.ts` (`spawnSlash`, `spawnGroundWave`,
-`spawnPillar`). Each one builds a throwaway object, animates it off the caller's tween clock and
-disposes itself, so none of them needs a slot in the frame loop; the textures and geometry are
-shared module singletons freed by `disposeStrikeAssets()`. The swing, the slam and the bell
-(`bladeWhoosh`, `groundSlam`, `judgementToll`) are synthesised in the mixer alongside the
-footsteps — no assets.
-
-### Ranged combat (queen and mage)
-
-`RANGED_KINDS` in `src/scene/sceneEngine.ts` routes captures by the queen (`q`) and the mage
-(`b`) to `playSpellCinematic()` instead of the melee beat, in this order:
-
-1. Caster and target turn to face each other; the caster does not move off its square.
-2. `gatherSpell()` grows a `SpellOrb` (`src/scene/spells.ts`) at the weapon's casting point
-   for the length of the strike clip's wind-up, pulling embers inward over a rising charge.
-3. `throwFireball()` flies the orb to the target's chest on a flat arc, shedding embers and
-   smoke; flight time scales with the distance actually crossed.
-4. `spellBurst()` lands it — flash, fire shell, ember cloud, square impact and camera kick.
-5. `slay()` then `banish()` run to completion, so the target is **dead and gone** before the
-   caster takes a step, and only then does `glide()` march it onto the cleared square.
-
-How much fire is thrown is a profile too — `MAGE_SPELL` versus `QUEEN_SPELL`. The mage holds a
-small orb and throws a single bolt. The sorceress gathers roughly half again as long, holds a
-much larger ball, and throws a **volley of three**: two smaller leaders that come in off the
-shoulder and clap on the body first, then the killing bolt behind them, whose blast is 1.75× the
-mage's and rolls a ring of fire out across the square.
-
-The casting point is a marker parented at the head of the main weapon (`focus` in
-`src/scene/weapons.ts`), read out of the live pose each frame, so the fire hangs off the
-crystal wherever the casting arm swings it. `SPELL_LOOK` gives each army its own fire, and the
-orb carries a real point light on presets with post-processing. The three spell voices (charge,
-cast, impact) are synthesised alongside the footsteps — no assets.
-
-The capture dissolve is a shader injection: a noise field eats the body from the soles up with
-a glowing burn edge, while the whole mesh fades and sheds upward-drifting motes.
-
-## Swapping in your own models
-
-The sculpts are referenced by URL in `src/assets/generated.ts`:
-
-```ts
-export const PIECE_MODEL_URLS: Record<Faction, Roster<string>> = {
-  w: { k: "…king.glb", q: "…queen.glb", /* … */ },
-  b: { /* … */ },
-};
-```
-
-Drop glTF/GLB characters into `web/public/models/` and point the entries at
-`/models/your-king.glb`. Requirements:
-
-- **Orientation** — Y-up, facing +Z, or edit `PIECE_MODEL_ORIENTATION` in the same file; the
-  loader derives the correction quaternion from the declared front/up axes.
-- **Scale** — any. `PieceFactory.normalize()` measures the model, rescales it to the height in
-  `PIECE_HEIGHT` (`src/scene/pieces.ts`), centres it on X/Z and grounds it on Y.
-- **Materials** are cloned per instance and tinted per faction in `applyFactionLook()`.
-
-If a rigged model fails to download the loader falls back to the static sculpt, and if that
-fails too, to a procedural primitive figure — **the game always stays playable**.
-
-To animate your own characters, add a `PIECE_ANIMATED_MODELS` entry with a rigged GLB plus one
-GLB per clip; any missing clip is simply skipped (no `walk` clip just means that rank slides),
-and a clip that fails to download is retried on demand the next time the game needs it.
-
-For shipping, compress the GLBs instead of streaming them from a remote host:
-
-```bash
-bunx @gltf-transform/cli optimize king.glb public/models/king.glb \
-  --compress draco --texture-compress webp --texture-size 1024
-```
-
-## Audio
-
-MP3s are streamed once and decoded into Web Audio buffers: an ambience bed, a score bed and a
-tension stem that crossfades in during check and the endgame, plus place, capture, check-horn
-and fanfare one-shots. The twelve death cries in `DEATH_CRY_URLS` are lazily loaded after the
-mixer unlocks, since they are only needed on a capture; each is a real one-second take, panned
-by the dying figure's screen position and pitch-jittered per playback.
-
-Footsteps, the wooden set-down knock, body falls and UI blips are synthesised with oscillators
-and noise buffers — no files. Everything routes through one master gain
-for the mute toggle, and playback only starts after the first user gesture (browser autoplay
-policy).
-
-> **Note on hosted assets.** Out of the box, the models and audio are streamed from remote
-> URLs listed in `src/assets/generated.ts`. If you fork this for production, mirror them into
-> `web/public/` and update those constants so your build does not depend on someone else's CDN.
+There is one source of truth (`GameController`); the UI reads it through `useGameSnapshot`.
 
 ## Scripts
 
 Run from `web/`:
 
-| Script | What it does |
+| Command | What it does |
 | --- | --- |
-| `bun run dev` | Vite dev server with HMR |
-| `bun run build` | Type-checked production build into `dist/` |
-| `bun run preview` | Serve the production build locally |
-| `bun run lint` | ESLint over the whole project |
-| `bun run test` | Node unit tests **and** the Playwright-backed browser tests |
-| `bun run test:watch` | Vitest in watch mode |
-| `bun run test:browser` | Browser-mode Vitest only |
+| `npm run dev` | Vite dev server (port 8080; the team uses 5186, see above) |
+| `npm run build` | Production build into `dist/` |
+| `npm run preview` | Serve the production build |
+| `npx tsc --noEmit -p tsconfig.app.json` | Type check (the root `tsconfig.json` checks nothing) |
+| `npx vitest run --testTimeout=60000` | Unit tests |
+| `npm run test:browser:run` | Browser-mode tests |
+| `npm run lint` | ESLint |
+| `node tools/start-game.cjs` | Build-served desktop window on 127.0.0.1:5187 |
 
-## Browser support
+## Developer tools
 
-Any browser with **WebGL 2** and **Web Audio**: current Chrome, Edge, Firefox and Safari 16+,
-on desktop and tablet. Touch orbit, pinch zoom and tap-to-move are supported; on narrow
-screens the move ledger folds into a corner button so the board keeps the whole viewport.
+- **Review URL:** `http://127.0.0.1:5186/?probe=1&review=1&cam=white&seed=x&quality=high`
+  skips the menu and exposes `window.__kg` (`ready()`, `controller`, `combat()`, …).
+- **Other URL parameters:** `fen=`, `scenario=capture|mate|promote|castle|enpassant`,
+  `arena=`, `quality=`, `nopost`, `freeze`.
+- **Figure lab:** `figure-lab.html?army=monsters&rank=q&clip=walk&t=0.3` shows a single figure
+  and clip (`web/FIGURE-LAB-URLS.md`).
 
 ## Contributing
 
-Issues and pull requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for the
-workflow, coding conventions and the **English Conventional Commits** message format used in
-this repository.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the workflow and the **English Conventional Commits**
+message format, and [AGENTS.md](AGENTS.md) for repository rules (line endings, architecture,
+checks before calling something done).
 
 ## License
 
@@ -415,5 +267,5 @@ this repository.
 Bundled dependencies keep their own licences: three.js (MIT), chess.js (BSD-2-Clause),
 React (MIT), Tailwind CSS (MIT), Radix UI / shadcn/ui (MIT), lucide (ISC).
 
-The 3D characters and audio shipped with the project were generated for it and may be reused
-under the same terms; if you replace them, credit the new authors here.
+Music and death cries are streamed from the URLs in `web/src/assets/generated.ts`; mirror them
+into `web/public/` if you fork the game for production.

@@ -7,12 +7,12 @@ For where features live, read [FEATURE_MAP.md](FEATURE_MAP.md).
 ## 1. Boot
 
 1. `ui/GameShell.tsx` creates `new SceneEngine(...)`, then calls `engine.load()` and `engine.playIntro()`. When ready, the shell enters the `menu` phase.
-2. With `?review`, `?fen` or `?scenario`, the menu is skipped: `controller.start({ mode: "hotseat", fen })`. With `?room=`, the lobby opens.
+2. With `?review`, `?fen` or `?scenario`, the menu is skipped: `controller.start({ mode: "hotseat", fen })`. With `?room=`, the lobby opens, but only when `ONLINE_PLAY` (`net/onlineFeature.ts`) is true; it is false for now.
 3. After 30 s idle on the menu, attract mode starts an engine-vs-engine game behind it. It doesn't start during review or online play.
 
 ## 2. Starting a match
 
-`MainMenu` (tab: ai / hotseat / online / demo) → `ArmyPicker` → `GameShell.startMatch`:
+`MainMenu` (tab: ai / hotseat / demo; the online tab shows only when `ONLINE_PLAY` is true) → `ArmyPicker` → `GameShell.startMatch`:
 
 1. Shows "Mustering the armies…" while `engine.prepareArmies` builds the 12 figure templates (`PieceFactory.prepareArmies` → `templateFor` → `figure()`).
 2. Calls `setArmies`, `setShowcase`, `setShowcaseOrbit` and `setCameraPreset`.
@@ -142,6 +142,8 @@ On a mating move with army lineups (not in tactical view), `animateMove` awaits 
 
 ## 7. Online
 
+Online play is switched off: `ONLINE_PLAY = false` in `net/onlineFeature.ts` hides the menu tab and the `?room=` link. The rest of this section describes the code as it stands, for when it is turned back on.
+
 - `net/protocol.ts` defines the messages (`t` field).
   - Client to server: create, join, resume, move, resign, rematch, leave, ping.
   - Server to client: hello, seated, state, moved, over, peer, rematch-offer, clock, error, pong.
@@ -188,7 +190,6 @@ On a mating move with army lineups (not in tactical view), `animateMove` awaits 
 
 ## 10. Known gaps
 
-- `README.md` is partly stale: it says the dev port is 5173, that the Sun Temple is the default map, and that there are four maps. Trust these maps and the code.
 - `server/protocolConstants.js` says a unit test checks it against `net/protocol.ts`; no such test exists.
 - `handSpears` (monster bishop) is wired into the melee path, but the monster bishop always takes the ranged path, so it looks unreachable.
 - `onBeforeRender` flicker in `anatomy/candle.ts` and `anatomy/staffHeads.ts` only runs on templates, not on board pieces.

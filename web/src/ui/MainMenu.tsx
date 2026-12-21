@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Clapperboard, Crown, Globe, Swords, Settings as SettingsIcon, Users } from "lucide-react";
+import { ONLINE_PLAY } from "../net/onlineFeature";
 
 import { DIFFICULTIES, type DemoOptions, type Difficulty, type Faction } from "../core/types";
 import { ArmyPicker } from "./ArmyPicker";
@@ -118,7 +119,7 @@ export function MainMenu({ period, onStart, onPlayOnline, onOpenSettings, attrac
       </div>
 
       <div className="mc-slate mc-goldleaf mc-rise flex max-h-full w-full min-h-0 max-w-[33.6rem] flex-col p-5 sm:p-6">
-        <div className="mb-5 grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className={`mb-5 grid shrink-0 gap-2 ${ONLINE_PLAY ? "grid-cols-2 sm:grid-cols-4" : "grid-cols-3"}`}>
           <button
             type="button"
             className="mc-chip flex items-center justify-center gap-1.5 px-1 py-3"
@@ -135,14 +136,16 @@ export function MainMenu({ period, onStart, onPlayOnline, onOpenSettings, attrac
           >
             <Users size={14} /> 2 Players
           </button>
-          <button
-            type="button"
-            className="mc-chip flex items-center justify-center gap-1.5 px-1 py-3"
-            data-active={tab === "online"}
-            onClick={() => setTab("online")}
-          >
-            <Globe size={14} /> Online
-          </button>
+          {ONLINE_PLAY && (
+            <button
+              type="button"
+              className="mc-chip flex items-center justify-center gap-1.5 px-1 py-3"
+              data-active={tab === "online"}
+              onClick={() => setTab("online")}
+            >
+              <Globe size={14} /> Online
+            </button>
+          )}
           <button
             type="button"
             className="mc-chip flex items-center justify-center gap-1.5 px-1 py-3"
