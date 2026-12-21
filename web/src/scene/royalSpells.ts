@@ -1,34 +1,11 @@
 import * as T from "three";
 import { Ease, type TweenManager } from "./tween";
 import type { EffectsSystem } from "./effects";
-import { fallingRock, releaseFallingRock } from "./fallingRock";
+import { fallingRock, meteorRock, releaseFallingRock } from "./fallingRock";
 import type { SpellLight } from "./spells";
 
 const { smoothstep } = T.MathUtils;
 const up = new T.Vector3(0,1,0);
-
-// Leave narrow channels between the plates of the crust for the hot core.
-function crust(dark = 0x341d17, light = 0x963410) {
-  const geo = new T.IcosahedronGeometry(0.32, 2);
-  const p = geo.getAttribute("position");
-  const centre = new T.Vector3(), v = new T.Vector3();
-  const colors: number[] = [];
-  for (let i=0; i<p.count; i+=3) {
-    centre.set(0,0,0);
-    for (let j=i;j<i+3;j++) centre.add(v.fromBufferAttribute(p,j));
-    centre.multiplyScalar(1/3);
-    const shade = new T.Color(dark).lerp(new T.Color(light),0.45+0.4*Math.cos(i*17));
-    for (let j=i;j<i+3;j++) {
-      v.fromBufferAttribute(p,j).lerp(centre,0.09);
-      v.multiplyScalar(1+0.08*Math.sin(v.x*24+v.z*18)*Math.cos(v.y*17));
-      p.setXYZ(j,v.x,v.y,v.z);
-      colors.push(shade.r,shade.g,shade.b);
-    }
-  }
-  geo.setAttribute("color", new T.Float32BufferAttribute(colors,3));
-  geo.computeVertexNormals();
-  return geo;
-}
 
 export const METEOR_DURATION = 1.12;
 
@@ -85,10 +62,11 @@ export async function meteorShower(scene:T.Scene, tweens:TweenManager, fx:Effect
 async function meteor(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T.Vector3, blow:T.Vector3, lane:number, order:number) {
   const rock = new T.Group();
   rock.name = "Falling meteor";
-  const core = new T.Mesh(new T.IcosahedronGeometry(0.29,2), new T.MeshBasicMaterial({color:0xffac28,toneMapped:false}));
-  const shell = new T.Mesh(crust(),new T.MeshStandardMaterial({vertexColors:true,roughness:0.98,emissive:0x340900}));
+  // Charred basalt split by molten cracks (fallingRock.ts): the glow is in the
+  // rock's own maps, so no core shows through a regular net of seams.
+  const shell = meteorRock();
   const wake = meteorWake(), tail = wake.mesh;
-  rock.add(core,shell,tail);
+  rock.add(shell,tail);
   const side = new T.Vector3(blow.z,0,-blow.x).normalize().multiplyScalar(lane);
   const target = at.clone().addScaledVector(side,0.19);
   const offset = blow.clone().setY(0).normalize().multiplyScalar([-1.48,-0.77,-1.06][order])
@@ -124,7 +102,10 @@ async function meteor(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T
   } finally {
     if(landed) fx.spawnBurst(target,0xff8822,lane ? 9 : 15,{speed:1.6,life:0.27});
     scene.remove(rock);
-    for(const part of [core,shell,tail]) {part.geometry.dispose();part.material.dispose();}
+    // The meteor rock's shape is shared with the boulders; only its material is its own.
+    shell.material.dispose();
+    tail.geometry.dispose();
+    tail.material.dispose();
   }
   return landed;
 }

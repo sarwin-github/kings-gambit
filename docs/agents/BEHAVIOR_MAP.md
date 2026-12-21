@@ -96,7 +96,7 @@ On a mating move with army lineups (not in tactical view), `animateMove` awaits 
 | templars | melee | `throwSpear` | `flamingArrow` | melee | melee + venom (`venomDrip`, `poisonCut`, `toxicPool`) | melee + `fallingSword` |
 | monsters | melee + `flippedSlab` | `fallingSpikes` | `rootVines` | `boulderThrow` | melee + `floorSpikes` | `spikeWalls` |
 
-- `rockfall` (its rocks are the monster boulder's fieldstone, `fallingRock.ts`), `meteorShower`, `bloom`, `holyLight`, `throwSpear`, `flamingArrow`, `fallingSword`, `flippedSlab` and the venom effects live in `scene/royalSpells.ts`. The others are in files of the same name in `scene/`.
+- `rockfall` (its rocks are the monster boulder's fieldstone, `fallingRock.ts`), `meteorShower` (each meteor is that boulder shape charred black with glowing lava cracks, `meteorRock` in `fallingRock.ts`), `bloom`, `holyLight`, `throwSpear`, `flamingArrow`, `fallingSword`, `flippedSlab` and the venom effects live in `scene/royalSpells.ts`. The others are in files of the same name in `scene/`.
 - Robot kills also run `robotImpact` (`robotImpact.ts`). Monster melee kills add `spawnGroundWave` (`strikes.ts`).
 - Shared effects: `effects.ts` (bursts, flash, dissolve, shake), `impactFx.ts` (`ImpactKit`: hit-stop and the telegraph), `captureBlood.ts`, `combatEffects.ts`, `groundDebris.ts`, `spells.ts`.
 

@@ -66,7 +66,7 @@ export function heaveClip(): T.AnimationClip {
 type Shared = T.DataTexture & { __shared: true };
 const SIZE = 256;
 
-function lattice(period: number, seed: number) {
+export function lattice(period: number, seed: number) {
   const values = new Float32Array(period * period);
   let s = seed >>> 0;
   for (let i = 0; i < values.length; i++) {
@@ -90,7 +90,7 @@ function noiseLayer(period: number, seed: number) {
   };
 }
 
-function fbm(periods: number[], seed: number) {
+export function fbm(periods: number[], seed: number) {
   const layers = periods.map((p, i) => noiseLayer(p, seed + i * 101));
   const total = periods.reduce((sum, _, i) => sum + Math.pow(0.55, i), 0);
   return (u: number, v: number) => {
@@ -101,7 +101,7 @@ function fbm(periods: number[], seed: number) {
 }
 
 /** Tileable cellular noise: distance to the nearest cell border (cracks). */
-function crackField(period: number, seed: number) {
+export function crackField(period: number, seed: number) {
   const jitter = lattice(period, seed), jitter2 = lattice(period, seed + 7);
   return (u: number, v: number) => {
     const x = u * period, y = v * period;

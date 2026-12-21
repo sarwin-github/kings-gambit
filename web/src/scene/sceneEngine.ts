@@ -39,6 +39,7 @@ import { readReviewState } from "./reviewState";
 import { armies, type Lineup } from "../core/armies";
 import { SPELL_LOOK, SpellLightPool, SpellOrb } from "./spells";
 import { disposeStrikeAssets, spawnGroundWave, spawnPillar, spawnSlash } from "./strikes";
+import { disposeMeteorAssets } from "./fallingRock";
 import {
   CaptureMachine,
   ContactLedger,
@@ -5036,3 +5037,4 @@ export class SceneEngine {
     }
   }
 }
+    disposeMeteorAssets();
