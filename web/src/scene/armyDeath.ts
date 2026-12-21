@@ -190,10 +190,15 @@ function fracture(piece:PieceView, root:T.Group, metal:boolean, ticks:Tick[]) {
 // It closes again into a cooling scorch mark before the attacker steps in.
 // Everything is drawn inside the tile; the time uniform follows replay speed
 // and hit-stop because the death's own tween drives it.
+// A wizard's death plays out over WIZARD_DEATH seconds so each heave of the
+// hands reads (hellHands.ts). The pit's fire keeps the pace it had at the old
+// 1.65 s length, so slowing the drag never slows the lava.
+const WIZARD_DEATH=2.8, FIRE_PACE=WIZARD_DEATH/1.65;
+
 function underworld(root:T.Group,ticks:Tick[]){
-  const time={value:0};
+  const time={value:0}, flow={value:0};
   const material=new T.ShaderMaterial({
-    transparent:true,depthWrite:false,uniforms:{seconds:time},
+    transparent:true,depthWrite:false,uniforms:{seconds:time,flow},
     vertexShader:`
       varying vec2 tex;
       void main(){
@@ -203,6 +208,9 @@ function underworld(root:T.Group,ticks:Tick[]){
     fragmentShader:`
       varying vec2 tex;
       uniform float seconds;
+      // The fire's own clock: drifts, flickers and churns at a steady pace
+      // however long the drag is drawn out (seconds stays the death's timeline).
+      uniform float flow;
       float hash(vec2 p){
         vec3 a=fract(p.xyx*vec3(.1031,.1030,.0973));
         a+=dot(a,a.yzx+33.33);
@@ -237,7 +245,7 @@ function underworld(root:T.Group,ticks:Tick[]){
         return vec3(.9*x+.1*x*x, .38*x*x*x, .05*pow(x,6.));
       }
       void main(){
-        float t=seconds;
+        float t=seconds, fl=flow;
         // Phases: the stone cracks, the floor opens, holds, and seals.
         float crackIn=smoothstep(.0,.3,t);
         float open=smoothstep(.16,.44,t)*(1.-smoothstep(.84,1.06,t));
@@ -260,7 +268,7 @@ function underworld(root:T.Group,ticks:Tick[]){
         float depth=.32/(r+.06);
         float twist=angle/6.2832+.07/(r+.08);
         // Jagged rock: ledges and fissures in polar cells, slowly turning.
-        vec2 rockUv=vec2(twist*16.-t*.4,depth*2.6);
+        vec2 rockUv=vec2(twist*16.-fl*.4,depth*2.6);
         float strata=fbm(rockUv);
         float ledge=1.-smoothstep(.0,.08,cracks(rockUv*.9));
         float underlit=pow(clamp(deep,0.,1.),1.6);
@@ -268,19 +276,19 @@ function underworld(root:T.Group,ticks:Tick[]){
         // The fissures between ledges glow from the heat behind them.
         pit+=fire(ledge*underlit*(.55+.45*strata))*.75;
         // Flames licking up the walls: tongues rising toward the rim.
-        vec2 flameUv=vec2(twist*10.,depth*1.3+t*2.8);
-        float tongue=fbm(flameUv)*fbm(flameUv*1.9+vec2(4.,t*1.5));
+        vec2 flameUv=vec2(twist*10.,depth*1.3+fl*2.8);
+        float tongue=fbm(flameUv)*fbm(flameUv*1.9+vec2(4.,fl*1.5));
         float flame=smoothstep(.17,.36,tongue)*smoothstep(.0,.55,deep)*open;
         pit+=fire(flame*(.5+.5*deep))*.9;
         // The lava sea at the bottom: a churning, cracked crust over glowing melt.
-        vec2 seaUv=tex*5.5/max(mouth,.2)+vec2(t*.35,-t*.25);
-        float melt=fbm(seaUv+fbm(seaUv*1.7-t*.6)*1.4);
-        float crustLines=smoothstep(.0,.09,cracks(seaUv*.8+t*.1));
+        vec2 seaUv=tex*5.5/max(mouth,.2)+vec2(fl*.35,-fl*.25);
+        float melt=fbm(seaUv+fbm(seaUv*1.7-fl*.6)*1.4);
+        float crustLines=smoothstep(.0,.09,cracks(seaUv*.8+fl*.1));
         float sea=exp(-near*near*7.)*open;
         vec3 lavaSea=mix(fire(.95+.05*melt),fire(.45+.3*melt)*.6,crustLines*.8);
         pit=mix(pit,lavaSea,sea*.85);
         // Embers rising out of the hole: sparse dots climbing toward the rim.
-        vec2 cell=vec2(twist*60.,depth*2.4+t*3.4);
+        vec2 cell=vec2(twist*60.,depth*2.4+fl*3.4);
         vec2 id=floor(cell), f=fract(cell)-.5;
         float spark=step(.94,hash(id))*smoothstep(.24,.0,length(f*vec2(1.,.45)));
         pit+=fire(.7+.3*hash(id+4.))*spark*smoothstep(.15,.7,deep)*open;
@@ -290,7 +298,7 @@ function underworld(root:T.Group,ticks:Tick[]){
         float band=edge-mouth;
         float crust=(1.-smoothstep(.1,.15,band))*step(0.,band)*open;
         float lava=1.-smoothstep(.0,.06,cracks(tex*11.+3.1));
-        float fleck=step(.86,noise(tex*60.+t*.5))*noise(tex*31.);
+        float fleck=step(.86,noise(tex*60.+fl*.5))*noise(tex*31.);
         float underglow=exp(-max(band,0.)*26.)*open;
         vec3 rock=vec3(.028,.018,.016)*(.6+.8*fbm(tex*14.));
         vec3 lipColor=rock+fire(lava*(1.-band/.15)*.75+fleck*.5)*.8+fire(underglow*.3)*.35;
@@ -300,7 +308,7 @@ function underworld(root:T.Group,ticks:Tick[]){
         float line=1.-smoothstep(.0,.05,c);
         float reach=1.-smoothstep(.15+1.05*crackIn,.2+1.1*crackIn,edge);
         float heat=line*reach*crackIn*(1.-smoothstep(.95,1.18,t))*(.3+.7*exp(-max(band,0.)*4.));
-        heat*=.7+.3*noise(vec2(t*8.,edge*6.));
+        heat*=.7+.3*noise(vec2(fl*8.,edge*6.));
         // Scorch: the stone around the pit blackens and smoulders.
         // It reaches the edge of the tile, so no bare marble rims the pit.
         float soot=scorch*(1.-smoothstep(.78,1.,square))*(.55+.45*fbm(tex*6.));
@@ -324,7 +332,7 @@ function underworld(root:T.Group,ticks:Tick[]){
   gate.rotation.x=-Math.PI/2;
   gate.renderOrder=3;
   root.add(gate);
-  ticks.push(t=>{time.value=t;});
+  ticks.push(t=>{time.value=t;flow.value=t*FIRE_PACE;});
 }
 
 // All distances here are board units. The moving sparks and fireball fit
@@ -518,7 +526,7 @@ export async function finishArmyDeath(piece:PieceView, army:Army, tweens:TweenMa
       for(const tick of ticks) tick(t);
     };
     step(0);
-    await tweens.to({duration:army==="wizards"?1.65:1.25,easing:Ease.linear,onUpdate:u=>step(u*1.25)});
+    await tweens.to({duration:army==="wizards"?WIZARD_DEATH:1.25,easing:Ease.linear,onUpdate:u=>step(u*1.25)});
   } finally {
     piece.visual.visible=false;
     piece.setAirborne(true);
