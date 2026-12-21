@@ -570,11 +570,13 @@ export function figure(
   // rook are deliberately taller than the base height for their kind, and
   // the monster bishop (the stag-horned shaman) towers 30% over its kind.
   // The wizard pawn stands 5% taller: beside the court it read too short.
+  // The Templar pawn has been grown 10% twice (1.1 x 1.1 = 1.21), the
+  // Templar bishop 10% twice as well (1.21).
   // Whole armies on the board: the monsters 1% smaller (cut 10%, then grown
   // back 10%), the robots 15% larger.
   const armySize = beast ? 0.99 : bot ? 1.15 : 1;
   scene.userData.heightScale =
-    (shaped / unstretched) * (knight && rank === "p" ? 1.10 : 1) * (rank === "n" ? 1.2 : 1) * (knight && rank === "r" ? 1.15 : 1) * (beast && rank === "b" ? 1.3 : 1) * (mage && rank === "p" ? 1.05 : 1) * armySize;
+    (shaped / unstretched) * (knight && rank === "p" ? 1.21 : 1) * (knight && rank === "b" ? 1.21 : 1) * (rank === "n" ? 1.2 : 1) * (knight && rank === "r" ? 1.15 : 1) * (beast && rank === "b" ? 1.3 : 1) * (mage && rank === "p" ? 1.05 : 1) * armySize;
   // The three vertex-colour bakes below only write vertex colours: on the
   // board they replay from the persistent figure cache (figureCache.ts).
   cachedStep(scene, "bakes", () => {
