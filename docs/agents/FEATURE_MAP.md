@@ -45,7 +45,8 @@ ui/ (React overlay)  ──calls──▶  core/GameController  ◀──animato
 | Rank badges, 2D tactical view | `scene/rankBadges.ts`, `scene/sceneEngine.ts` | `setRankBadges`, `setTacticalView`; key T | — |
 | Camera presets, flip, cinema mode | `scene/sceneEngine.ts`, `ui/Hud.tsx`, `ui/GameShell.tsx` | `CAMERA_SHOTS`, `setCameraPreset`, `flipCamera`, `resetView`; keys F, C | — |
 | Post-processing | `scene/postfx.ts` | `PostFX` (bloom, SSAO, depth of field, grade, SMAA) | — |
-| Graphics presets, auto step-down | `scene/quality.ts`, `scene/sceneEngine.ts` | `QUALITY_SETTINGS`, `QUALITY_ORDER`, `detectQualityPreset`, `sampleFps`, `setUserQualityPin` | `scene/quality.test.ts` |
+| Graphics presets, auto step-down | `scene/quality.ts`, `scene/sceneEngine.ts` | `QUALITY_SETTINGS`, `QUALITY_ORDER`, `detectQualityPreset`, `sampleFps`, `setUserQualityPin`. On Low only, the campfire lights (never lit at that preset) are hidden in `Battlefield.applyQuality`, like the hall torches: a dark light still costs every lit pixel. Medium and above keep them | `scene/quality.test.ts` |
+| Built-in GPU tip (menu) | `ui/GpuTip.tsx`, `ui/gpuDetect.ts` | `classifyGpu`, `readGpuName`, `tipApplies`; shown on Windows desktops when WebGL reports a built-in or software GPU; dismissal saved in `kings-gambit.gpu-tip`; hidden in review/probe sessions | `ui/gpuDetect.test.ts` |
 | Audio | `audio/audioManager.ts`, `assets/generated.ts` | singleton `audio`, `AUDIO_URLS`, `DEATH_CRY_URLS` | — |
 | Debug / review URLs, probe | `scene/reviewState.ts`, `scene/sceneEngine.ts` | `readReviewState`, `installProbe` → `window.__kg` | — |
 | Figure lab (single figure viewer) | `web/figure-lab.html`, `figureLab.ts`, `web/FIGURE-LAB-URLS.md` | URL params below | — |
@@ -67,7 +68,7 @@ Defined in `ui/SettingsPanel.tsx` (`GameSettings`). Defaults and the engine wiri
 | `brightness` | 100 (60–160) | `kings-gambit.brightness` | `setBrightness(v / 100)` |
 | `muted` | on | no | `audio.setMuted` |
 
-Other saved keys: `kings-gambit.volume` (default 50), `kings-gambit.showcase-orbit`, `kg.online.name`, `kg.online.seat`.
+Other saved keys: `kings-gambit.volume` (default 50), `kings-gambit.showcase-orbit`, `kings-gambit.gpu-tip`, `kg.online.name`, `kg.online.seat`.
 
 ## Armies and figures
 

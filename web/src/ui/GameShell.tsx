@@ -16,6 +16,7 @@ import { OnlineBridge } from "../net/onlineBridge";
 import type { ConnectionStatus } from "../net/onlineClient";
 import { normaliseRoomCode } from "../net/protocol";
 import { OnlineLobby, type OnlineSession } from "./OnlineLobby";
+import { GpuTip } from "./GpuTip";
 import { ONLINE_PLAY } from "../net/onlineFeature";
 import { ReplayBar } from "./ReplayBar";
 import { SettingsPanel, type GameSettings } from "./SettingsPanel";
@@ -660,6 +661,8 @@ export function GameShell() {
             onInteract={stopAttract}
           />
         ) : null}
+
+        <GpuTip active={phase === "menu" && !introPlaying} />
 
         {phase === "lobby" ? (
           <OnlineLobby onSeated={handleSeated} onClose={() => setPhase("menu")} />

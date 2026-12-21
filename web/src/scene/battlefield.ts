@@ -966,11 +966,14 @@ export class Battlefield {
 
     this.campfires.forEach((fire, index) => {
       const active = index < settings.campfires;
-      // The light stays in the render state at every preset and is darkened
-      // instead - never hidden: hiding one changes the light count baked
-      // into every lit material's program key and recompiles the whole hall.
-      // Intensity 0 contributes 0.0 to irradiance, so this is pixel-identical.
-      fire.light.visible = true;
+      // The light stays in the render state on every map and is darkened
+      // instead of hidden, so switching maps or fighting never changes the
+      // light count baked into every lit program. Only on Low, where no fire
+      // is ever lit, are the lights hidden: a dark light still costs every lit
+      // pixel, about a fifth of the frame on a built-in GPU. Like the hall
+      // torches, that only recompiles on a preset change. Medium and above
+      // keep every campfire light, exactly as before.
+      fire.light.visible = preset !== "low";
       fire.light.intensity = active && this.group.visible ? fire.base * this.fireScale : 0;
       fire.active = active;
     });

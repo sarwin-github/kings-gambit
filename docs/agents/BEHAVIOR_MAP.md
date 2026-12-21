@@ -193,3 +193,5 @@ Online play is switched off: `ONLINE_PLAY = false` in `net/onlineFeature.ts` hid
 - `server/protocolConstants.js` says a unit test checks it against `net/protocol.ts`; no such test exists.
 - `handSpears` (monster bishop) is wired into the melee path, but the monster bishop always takes the ranged path, so it looks unreachable.
 - `onBeforeRender` flicker in `anatomy/candle.ts` and `anatomy/staffHeads.ts` only runs on templates, not on board pieces.
+- On the Low preset, `?probe=1&scenario=capture` still compiles about 8 shader programs during the first capture (136 → 144), causing a 1–1.5 s hitch on a built-in GPU. Some capture effect is missing from `rehearseEffects`.
+- WebGL `powerPreference: "high-performance"` is ignored by Chrome on Windows laptops with two GPUs, so the game can land on the built-in chip. `ui/GpuTip.tsx` explains the Windows setting; the desktop launcher's bundled Chrome already runs on the dedicated GPU.
