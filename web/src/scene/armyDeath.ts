@@ -6,6 +6,7 @@ import { Ease, type TweenManager } from "./tween";
 import { audio } from "../audio/audioManager";
 import { radialTexture, smokeTexture } from "./textures";
 import { hellHands, wizardPull, wizardThrash, WIZARD_DROP } from "./hellHands";
+import { templarDust, TEMPLAR_DEATH, FLESH_DISSOLVE, type BodyDissolve } from "./templarDust";
 
 const sat = (x:number) => T.MathUtils.clamp(x,0,1);
 const ramp = (t:number,a:number,b:number) => T.MathUtils.smoothstep(t,a,b);
@@ -193,7 +194,7 @@ function fracture(piece:PieceView, root:T.Group, metal:boolean, ticks:Tick[]) {
 // A wizard's death plays out over WIZARD_DEATH seconds so each heave of the
 // hands reads (hellHands.ts). The pit's fire keeps the pace it had at the old
 // 1.65 s length, so slowing the drag never slows the lava.
-const WIZARD_DEATH=2.8, FIRE_PACE=WIZARD_DEATH/1.65;
+const WIZARD_DEATH=1.9, FIRE_PACE=WIZARD_DEATH/1.65;
 
 function underworld(root:T.Group,ticks:Tick[]){
   const time={value:0}, flow={value:0};
@@ -337,7 +338,7 @@ function underworld(root:T.Group,ticks:Tick[]){
 
 // All distances here are board units. The moving sparks and fireball fit
 // inside a square even when surrounded by other pieces.
-export function deathDetails(root:T.Group, army:Army, ticks:Tick[], figure?:T.Object3D){
+export function deathDetails(root:T.Group, army:Army, ticks:Tick[], figure?:T.Object3D, dissolve?:BodyDissolve){
   const textures:T.Texture[]=[];
   const soft=radialTexture("rgba(255,255,255,1)","rgba(255,255,255,0)");
   textures.push(soft);
@@ -411,22 +412,26 @@ export function deathDetails(root:T.Group, army:Army, ticks:Tick[], figure?:T.Ob
       glow.scale.set(.5*size,.22*size,1);glow.material.opacity=.16*size;
     });
   }
+  // The knight rots to a skeleton that crumbles to dust (templarDust.ts); clearDeath calls release.
+  if(army==="templars") root.userData.release=templarDust(root,ticks,figure,dissolve);
 
   // A single instanced draw for heated shavings, wet fragments, ash or spell motes.
-  const count=beast ? 68:metal ? 74:wizard ? 95:40;
+  // The Templar death (templarDust.ts) makes its own chips and dust: no gold motes.
+  const count=beast ? 68:metal ? 74:wizard ? 95:army==="templars" ? 0:40;
   const bits=new T.InstancedMesh(
     beast ? new T.IcosahedronGeometry(1,1):new T.SphereGeometry(1,5,4),
     beast ? new T.MeshStandardMaterial({roughness:.26,metalness:.04}):
       new T.MeshBasicMaterial({blending:T.AdditiveBlending,transparent:true,depthWrite:false}),
     count);
   bits.frustumCulled=false;
+  bits.visible=count>0;
   const dummy=new T.Object3D(),color=new T.Color();
   root.add(bits);
   for(let i=0;i<count;i++){
     const a=i*2.39996;
     const phase=.5+.5*Math.sin(a*9);
     bits.setColorAt(i,color.setHex(beast ? (i%3?0x53131d:0x28182b):wizard ? (i%4?0xff5a16:0xffc46a):
-      (i%3?0xff7b19:0xffed9c)).multiplyScalar(beast ? .9:2));
+      (i%3?0xffc062:0xfff3d4)).multiplyScalar(beast ? .9:2));
     const start=metal ? (i%3?burst+phase*.09:phase*.28):beast ? burst+phase*.075:wizard ? .06+.68*phase:.06+.56*phase;
     const rise=.5+.5*Math.cos(i*18.193+3),scatter=.5+.5*Math.sin(i*63.913+.3);
     const height=beast ? .36+.32*scatter:.36;
@@ -475,6 +480,7 @@ export function deathDetails(root:T.Group, army:Army, ticks:Tick[], figure?:T.Ob
 
 export function clearDeath(root:T.Group,textures:T.Texture[]) {
   root.removeFromParent();
+  (root.userData.release as (()=>void)|undefined)?.();
   const resources=new Set<{dispose():void}>(textures);
   root.traverse(obj=>{
     if(obj instanceof T.InstancedMesh)resources.add(obj);
@@ -489,7 +495,7 @@ export async function finishArmyDeath(piece:PieceView, army:Army, tweens:TweenMa
   root.name="ArmyDeath";
   piece.container.add(root);
   const robot=army==="robots", monster=army==="monsters";
-  const textures=deathDetails(root,army,ticks,piece.visual);
+  const textures=deathDetails(root,army,ticks,piece.visual,piece.dissolveUniforms);
   const origin=piece.container.position.clone();
   let impact=false;
   try {
@@ -521,12 +527,13 @@ export async function finishArmyDeath(piece:PieceView, army:Army, tweens:TweenMa
         piece.visual.scale.set(1-.88*pull,1-.44*pull,1-.88*pull);
         piece.setDissolve(ramp(t,.66,.98));
       } else if(army==="templars"){
-        piece.setDissolve(ramp(t,.23,1.13));
+        // The flesh rots away to the bones (templarDust.ts).
+        piece.setDissolve(ramp(t,...FLESH_DISSOLVE));
       }
       for(const tick of ticks) tick(t);
     };
     step(0);
-    await tweens.to({duration:army==="wizards"?WIZARD_DEATH:1.25,easing:Ease.linear,onUpdate:u=>step(u*1.25)});
+    await tweens.to({duration:army==="wizards"?WIZARD_DEATH:army==="templars"?TEMPLAR_DEATH:1.25,easing:Ease.linear,onUpdate:u=>step(u*1.25)});
   } finally {
     piece.visual.visible=false;
     piece.setAirborne(true);
