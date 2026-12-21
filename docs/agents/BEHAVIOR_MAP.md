@@ -75,7 +75,7 @@ GC.commit: chess.js applies the move → builds MoveEvent → emits "move"
 
 **Victim removal:**
 - `slay`: hit reaction, blood, death cry, death clip (or a topple), dust.
-- Animated fantasy victims use `lastStand` and `finishArmyDeath`. Robots and monsters fracture in their hit pose. Wizards kneel and are dragged down into a hellmouth that cracks open across the whole tile (`underworld` shader in `armyDeath.ts`: cracks spread, the floor opens onto a falling shaft of smouldering rock and embers, smoke rises, then it seals). Templars kneel and fade. Effects use the simulation clock and release their resources on cancellation.
+- Animated fantasy victims use `lastStand` and `finishArmyDeath`. Robots and monsters fracture in their hit pose. Wizards kneel and are dragged down into a hellmouth that cracks open across the whole tile (`underworld` shader in `armyDeath.ts`: cracks spread, the floor opens onto a shaft of black rock underlit by a lava sea, flames lick up the walls, embers rise, smoke rolls off the lip, then it seals). Clawed hands (`hellHands.ts`, one instanced draw, fingers curled in the vertex shader) rise out of the pit: some grab the robe and go down with the body, which they find each frame from its `Torso` bone; the rest claw at the lip. Templars kneel and fade. Effects use the simulation clock and release their resources on cancellation.
 - Held props are renamed `<name>Release<n>` by the death clip (`lastStand`), so look them up by prefix, as `tomePoint` does.
 - Legacy `banish`: king, queen and rook sink (`swallow`); the others are thrown and burn away (`hurl`).
 

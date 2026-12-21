@@ -5,6 +5,7 @@ import type { EffectsSystem } from "./effects";
 import { Ease, type TweenManager } from "./tween";
 import { audio } from "../audio/audioManager";
 import { radialTexture, smokeTexture } from "./textures";
+import { hellHands, wizardPull, WIZARD_DROP } from "./hellHands";
 
 const sat = (x:number) => T.MathUtils.clamp(x,0,1);
 const ramp = (t:number,a:number,b:number) => T.MathUtils.smoothstep(t,a,b);
@@ -250,31 +251,39 @@ function underworld(root:T.Group,ticks:Tick[]){
         float mouth=.72*open;
         float inside=1.-smoothstep(mouth-.02,mouth+.005,edge);
 
-        // The shaft. Depth grows toward the centre and runs with time, so the
-        // walls stream past as if falling (tunnel coordinates).
+        // The shaft, in tunnel coordinates: depth grows toward the centre.
+        // Hell is lit from below, so the rock walls are black at the rim and
+        // catch more of the fire the deeper they go.
         float angle=atan(tex.y,tex.x);
         float near=r/max(mouth,.05);
-        float depth=.32/(r+.06)+t*2.4;
-        float twist=angle/6.2832+.09/(r+.08)-t*.15;
-        // Rock strata: dark bands, lit only from above.
-        float strata=fbm(vec2(twist*5.,depth*1.6));
-        float lit=pow(smoothstep(.1,1.,near),2.4);
-        vec3 pit=vec3(.012,.004,.003)+vec3(.11,.04,.03)*strata*lit;
-        // Heat in the rock: ragged patches that flicker, cut by dark gaps, so
-        // the walls smoulder rather than shine. Sampled in square cells of the
-        // falling coordinates so nothing stretches into long strokes.
-        vec2 rockUv=vec2(twist*18.,depth*3.2);
-        float blot=fbm(rockUv)*fbm(rockUv*2.3+vec2(0.,t*2.));
-        float gaps=smoothstep(.35,.6,noise(rockUv*1.7+5.));
-        float smoulder=smoothstep(.16,.34,blot)*gaps*lit;
-        pit+=fire(smoulder*(.45+.4*strata))*.6;
-        // Embers rushing past: sparse dots in the falling coordinates.
-        vec2 cell=vec2(twist*70.,depth*3.);
+        float deep=1.-near;
+        float depth=.32/(r+.06);
+        float twist=angle/6.2832+.07/(r+.08);
+        // Jagged rock: ledges and fissures in polar cells, slowly turning.
+        vec2 rockUv=vec2(twist*16.-t*.4,depth*2.6);
+        float strata=fbm(rockUv);
+        float ledge=1.-smoothstep(.0,.08,cracks(rockUv*.9));
+        float underlit=pow(clamp(deep,0.,1.),1.6);
+        vec3 pit=vec3(.01,.003,.002)+vec3(.16,.05,.03)*strata*(.25+underlit);
+        // The fissures between ledges glow from the heat behind them.
+        pit+=fire(ledge*underlit*(.55+.45*strata))*.75;
+        // Flames licking up the walls: tongues rising toward the rim.
+        vec2 flameUv=vec2(twist*10.,depth*1.3+t*2.8);
+        float tongue=fbm(flameUv)*fbm(flameUv*1.9+vec2(4.,t*1.5));
+        float flame=smoothstep(.17,.36,tongue)*smoothstep(.0,.55,deep)*open;
+        pit+=fire(flame*(.5+.5*deep))*.9;
+        // The lava sea at the bottom: a churning, cracked crust over glowing melt.
+        vec2 seaUv=tex*5.5/max(mouth,.2)+vec2(t*.35,-t*.25);
+        float melt=fbm(seaUv+fbm(seaUv*1.7-t*.6)*1.4);
+        float crustLines=smoothstep(.0,.09,cracks(seaUv*.8+t*.1));
+        float sea=exp(-near*near*7.)*open;
+        vec3 lavaSea=mix(fire(.95+.05*melt),fire(.45+.3*melt)*.6,crustLines*.8);
+        pit=mix(pit,lavaSea,sea*.85);
+        // Embers rising out of the hole: sparse dots climbing toward the rim.
+        vec2 cell=vec2(twist*60.,depth*2.4+t*3.4);
         vec2 id=floor(cell), f=fract(cell)-.5;
-        float spark=step(.93,hash(id))*smoothstep(.22,.0,length(f*vec2(1.,.35)));
-        pit+=fire(.75+.25*hash(id+4.))*spark*smoothstep(.2,.8,near)*1.2;
-        // The fire at the bottom: a dim red glow, far away.
-        pit+=vec3(.2,.025,.0)*exp(-near*near*16.)*open*(.8+.2*noise(vec2(t*7.,1.)));
+        float spark=step(.94,hash(id))*smoothstep(.24,.0,length(f*vec2(1.,.45)));
+        pit+=fire(.7+.3*hash(id+4.))*spark*smoothstep(.15,.7,deep)*open;
 
         // The broken lip: a crust of basalt just outside the mouth, its cracks
         // running with lava and flecked with embers. Rough, never glossy.
@@ -283,8 +292,8 @@ function underworld(root:T.Group,ticks:Tick[]){
         float lava=1.-smoothstep(.0,.06,cracks(tex*11.+3.1));
         float fleck=step(.86,noise(tex*60.+t*.5))*noise(tex*31.);
         float underglow=exp(-max(band,0.)*26.)*open;
-        vec3 rock=vec3(.035,.02,.017)*(.6+.8*fbm(tex*14.));
-        vec3 lipColor=rock+fire(lava*(1.-band/.15)*.75+fleck*.5)*.8+fire(underglow*.45)*.5;
+        vec3 rock=vec3(.028,.018,.016)*(.6+.8*fbm(tex*14.));
+        vec3 lipColor=rock+fire(lava*(1.-band/.15)*.75+fleck*.5)*.8+fire(underglow*.3)*.35;
 
         // Cracks spreading through the stone before it gives way.
         float c=cracks(tex*3.4+7.3);
@@ -369,6 +378,9 @@ export function deathDetails(root:T.Group, army:Army, ticks:Tick[]){
   }
   if(wizard){
     underworld(root,ticks);
+    // Clawed hands reach up out of the pit and drag the body under.
+    root.userData.focus=new T.Vector3();
+    hellHands(root,ticks,root.userData.focus);
     // Soot and heat rolling up off the lip while the pit is open.
     const smoke=smokeTexture();textures.push(smoke);
     for(let i=0;i<10;i++){
@@ -488,10 +500,13 @@ export async function finishArmyDeath(piece:PieceView, army:Army, tweens:TweenMa
         }
       }
       if(army==="wizards"){
-        const pull=ramp(t,.22,.97)**1.48;
+        // The hands reach for wherever the kneeling body actually is.
+        const torso=piece.visual.getObjectByName("Torso");
+        if(torso&&root.userData.focus) root.worldToLocal(torso.getWorldPosition(root.userData.focus));
+        const pull=wizardPull(t);
         if(pull>.09) piece.setAirborne(true);
         piece.runtime.rotation.y=1.85*pull;
-        piece.runtime.position.y=.05*Math.sin(Math.PI*pull)-.73*pull;
+        piece.runtime.position.y=.05*Math.sin(Math.PI*pull)-WIZARD_DROP*pull;
         piece.visual.scale.set(1-.88*pull,1-.44*pull,1-.88*pull);
         piece.setDissolve(ramp(t,.55,.98));
       } else if(army==="templars"){
