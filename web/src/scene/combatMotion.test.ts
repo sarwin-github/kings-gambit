@@ -4,7 +4,7 @@ import { figure } from "./armyFigures";
 import { bladeTrail, windUpBlast } from "./combatEffects";
 import { TweenManager } from "./tween";
 import { SPELL_LOOK } from "./spells";
-import { bloom } from "./royalSpells";
+import { wizardBloom, BLOOM_OPEN, BLOOM_SCATTER } from "./wizardBloom";
 import type { EffectsSystem } from "./effects";
 
 it.each(["k"] as const)(
@@ -113,18 +113,19 @@ it("holds the open flower until the blast is ready and clears all effects", asyn
     at = new Vector3();
   let bursts = 0;
   const fx = { spawnBurst: () => bursts++ } as unknown as EffectsSystem;
-  const done = bloom(scene, clock, fx, at, true, () =>
+  const done = wizardBloom(scene, clock, fx, at, true, () =>
     windUpBlast(scene, clock, at, SPELL_LOOK.w, 1.75),
   );
-  clock.update(1.04);
+  clock.update(BLOOM_OPEN);
   await Promise.resolve();
-  clock.update(0.46);
+  clock.update(0.4);
   expect(scene.getObjectByName("Blast buildup")).toBeDefined();
   expect(bursts).toBe(0);
-  clock.update(0.16);
+  clock.update(0.3);
   expect(await done).toBe(true);
-  expect(bursts).toBe(1);
-  clock.update(1);
+  // The blast: a burst of petals and one of sparks.
+  expect(bursts).toBe(2);
+  clock.update(BLOOM_SCATTER + 0.1);
   await Promise.resolve();
   expect(scene.children).toHaveLength(0);
 });

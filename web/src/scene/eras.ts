@@ -189,8 +189,6 @@ export const ERAS: Record<EraId, EraDefinition> = {
   },
 };
 
-export const ERA_ORDER: EraId[] = ["classic", "rome", "sengoku", "egypt"];
-
 export const DEFAULT_ERA: EraId = "classic";
 
 export function isEraId(value: unknown): value is EraId {

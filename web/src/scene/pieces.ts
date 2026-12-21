@@ -421,7 +421,7 @@ export class PieceView {
   private meshes: THREE.Mesh[] = [];
   /** 0 solid → 1 fully scattered. Drives the burn-away shader. */
   private dissolveAmount = 0;
-  /** Read by the Templar death (holyAscension.ts), whose glow follows the same burn front. */
+  /** Read by the Templar death (templarDust.ts), whose rot follows the same burn front. */
   readonly dissolveUniforms: DissolveUniforms;
 
   /**

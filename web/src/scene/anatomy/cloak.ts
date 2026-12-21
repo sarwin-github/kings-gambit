@@ -17,8 +17,6 @@ type Add = Tools["add"];
  * body about +-0.15 wide and +-0.14 deep, the staff at x -0.27, the arms
  * clear of x 0.17 from the shoulders down.
  */
-export const CLOAK_CLOTH = [0x8d97a6, 0x6c7482, 0x1c2433, 0x2a3242, 0xb8bfca, 0x2f3a4f, 0xe8e0c8, 0x5a1f24];
-
 export function wizardCloak(add: Add, white: boolean, royal: boolean, plain: boolean, capelet?: MantleOptions) {
   const cloth = white ? 0x8d97a6 : 0x1c2433,
     lining = white ? 0x6c7482 : 0x2a3242,

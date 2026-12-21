@@ -174,17 +174,3 @@ export function queenWing(s: number): Wing {
     span,
   };
 }
-
-/**
- * As she falls on her back the wings splay out flat to either side, instead
- * of standing down through the floor under her (for the death clip).
- */
-export function wingDeathTracks(): T.KeyframeTrack[] {
-  const t = [0, 0.18, 0.72, 0.86];
-  return (["L", "R"] as const).flatMap((side) => {
-    const s = side === "L" ? 1 : -1;
-    return [
-      new T.NumberKeyframeTrack(`Wing${side}.rotation[y]`, t, [0, 0.12, -0.62, -0.58].map((v) => s * v)),
-    ];
-  });
-}
