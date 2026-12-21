@@ -1846,7 +1846,7 @@ export class SceneEngine {
    * the skeleton and the stride clock that fires the footstep sounds and the
    * grit puffs are the same clock — nothing skates.
    *
-   * The knight keeps its leap and runs through the air instead of walking.
+   * The knight jumps instead: {@link leap} takes over once the timing is known.
    * Sculpts with no rig (and the low preset, where skeletal animation is off)
    * keep the old smooth slide, but still step audibly so the board is not silent.
    *
@@ -1871,89 +1871,184 @@ export class SceneEngine {
     const time = onFoot
       ? THREE.MathUtils.clamp(steps / cadence, 0.34, armored ? 1.24 : this.lineup ? 0.95 : 2.4)
       : Math.min(0.72, 0.24 + distance * 0.055) / hurry;
-    // The realised cadence, after the clamp — this is what the legs must match.
-    // A leaping rider makes one bounding stride through the air, not a run.
-    const stepRate = arc ? 2 / time : steps / time;
-    const height = arc ? 0.5 + distance * 0.1 : 0.06;
     const trails = settings.captureParticles >= 34 && distance > TILE * 0.6;
+    if (arc) return this.leap(piece, from, to, time, onFoot ? clip : null, hurry, trails);
+
+    // The realised cadence, after the clamp — this is what the legs must match.
+    const stepRate = steps / time;
+    const height = 0.06;
     let nextTrail = 0.18;
     // A fraction of a step, so the first boot lands just after the push-off
     // instead of on the frame the figure starts to move.
     let nextStep = armored ? 1 : 0.34;
 
-    if (arc) {
-      // Square up on the landing square first, then kick off.
-      if (onFoot) await piece.turnTowards(to, this.tweens, 0.16);
-      // Kicking off: grit thrown back off the tile the rider leaves behind.
-      piece.flareAura(0.4);
-      this.effects.spawnBurst(from.clone().setY(BOARD_TOP + 0.06), 0xc7ac82, trails ? 10 : 5, {
-        speed: 1.4,
-        life: 0.4,
-      });
-    } else if (onFoot) {
+    if (onFoot) {
       // Nobody walks backwards: square up on the destination before setting off.
       await piece.turnTowards(to, this.tweens, Math.min(0.22, 0.5 / cadence));
     }
 
     const marching = onFoot && piece.startMarch(clip, stepRate);
-    // Horizontal, across the direction of travel: pitching about it tips the
-    // figure's front up or down.
-    const pitchAxis = new THREE.Vector3().subVectors(to, from).setY(0).normalize().cross(new THREE.Vector3(0, 1, 0));
-    if (pitchAxis.lengthSq() < 1e-6) pitchAxis.set(1, 0, 0);
-    pitchAxis.normalize();
     // A ground march holds a constant speed through the middle of the move; a
-    // slide and a leap keep their eased curves.
-    // A leap crosses at a near-constant speed (it is ballistic), eased only
-    // at take-off and landing, so it reads as a jump rather than a hover.
-    const easing: Easing = arc
-      ? (t) => 0.72 * t + 0.28 * (0.5 - 0.5 * Math.cos(Math.PI * t))
-      : marching
-        ? strideEasing(Math.min(0.3, 1.1 / steps))
-        : Ease.inOutQuart;
+    // slide keeps its eased curve.
+    const easing: Easing = marching ? strideEasing(Math.min(0.3, 1.1 / steps)) : Ease.inOutQuart;
 
     await this.tweens.to({
       duration: time,
       easing,
       onUpdate: (t) => {
         piece.container.position.lerpVectors(from, to, t);
-        if (arc) {
-          // A parabola, and the body pitches with it: chest up off the
-          // ground, level at the top, leaning into the landing.
-          piece.container.position.y = from.y + 4 * t * (1 - t) * height;
-          piece.container.quaternion.setFromAxisAngle(pitchAxis, 0.26 * Math.sin(2 * Math.PI * t));
-        } else if (armored && marching) {
+        if (armored && marching) {
           piece.setMarchProgress(t * steps);
         } else piece.container.position.y = from.y + Math.sin(Math.PI * t) * height;
-        // Footfalls: the boot itself, plus the grit it lifts off the stone. The
-        // rider is in the air, so its run makes no contact until it lands.
-        if (!arc && steps > 0) {
+        // Footfalls: the boot itself, plus the grit it lifts off the stone.
+        if (steps > 0) {
           const taken = t * steps;
           while (taken >= nextStep && nextStep <= steps) {
             this.footfall(piece, gait, Math.round(nextStep), trails);
             nextStep += 1;
           }
         }
-        // A thin wake of dust follows a sliding figure or a leaping rider.
+        // A thin wake of dust follows a sliding figure.
         if (trails && !marching && t >= nextTrail && t < 0.88) {
-          nextTrail += arc ? 0.2 : 0.24;
+          nextTrail += 0.24;
           this.effects.spawnSmoke(piece.container.position.clone().setY(BOARD_TOP + 0.07), {
             count: 2,
             radius: 0.22,
-            scale: arc ? 0.4 : 0.3,
+            scale: 0.3,
             growth: 2.1,
             life: 0.55,
             speed: 0.3,
             rise: 0.1,
             color: 0x9d9078,
-            opacity: arc ? 0.24 : 0.16,
+            opacity: 0.16,
           });
         }
       },
     });
     piece.container.position.copy(to);
-    if (arc) piece.container.quaternion.identity();
     if (marching) piece.stopMarch(0.2);
-    if (arc) this.shake.add(0.05);
+  }
+
+  /**
+   * The knight's jump, in four beats. It squares up on the landing square,
+   * sinks into a crouch with its weight over the lead foot, drives off the
+   * back foot and crosses in a single bounding stride: the run clip is pinned
+   * to one step spread over the whole flight — quick off the ground, slow
+   * through the knee drive at the top, quick again as the front foot reaches —
+   * so the legs never paddle in mid-air. The body leans into the take-off,
+   * levels at the apex and sits back to meet the ground. The landing itself
+   * (squash, dust, boots) is {@link landOn}'s, called by the move.
+   *
+   * The crouch is paid for out of the flight, so the move costs about what
+   * the old leap did.
+   *
+   * @param time the travel time glide() worked out for this distance.
+   * @param clip the stride the legs are posed from; null flies the sculpt
+   *   unposed (no rig, the low preset or the tactical view).
+   */
+  private async leap(
+    piece: PieceView,
+    from: THREE.Vector3,
+    to: THREE.Vector3,
+    time: number,
+    clip: "walk" | "run" | null,
+    hurry: number,
+    trails: boolean,
+  ): Promise<void> {
+    const gait = GAITS[piece.kind];
+    const height = 0.5 + from.distanceTo(to) * 0.1;
+    const crouch = 0.14 / hurry;
+    const flight = Math.max(0.3, time - 0.1 / hurry);
+    // Where in the stride the feet are furthest apart, in steps. The templar
+    // plate stride is keyed half a step off the other rigs.
+    const split = this.lineup?.[piece.color] === "templars" ? 0 : 0.5;
+    // Horizontal, across the direction of travel: a negative angle about it
+    // tips the head forward over the feet.
+    const pitchAxis = new THREE.Vector3().subVectors(to, from).setY(0).normalize().cross(new THREE.Vector3(0, 1, 0));
+    if (pitchAxis.lengthSq() < 1e-6) pitchAxis.set(1, 0, 0);
+    pitchAxis.normalize();
+    const pitch = (angle: number) => piece.container.quaternion.setFromAxisAngle(pitchAxis, angle);
+
+    if (clip) await piece.turnTowards(to, this.tweens, 0.16);
+    const posed = clip !== null && piece.startMarch(clip, 1);
+    if (posed) piece.setMarchProgress(split);
+
+    // Anticipation: the knees give and the shoulders come over the lead foot.
+    await this.tweens.to({
+      duration: crouch,
+      easing: Ease.outCubic,
+      onUpdate: (t) => {
+        piece.setSquash(0.85 * t);
+        pitch(-0.12 * t);
+      },
+    });
+
+    // Push-off: the back boot scrapes the tile and throws grit behind it.
+    piece.flareAura(0.4);
+    audio.footstep({ pan: this.stereoPan(from), timbre: gait.timbre, volume: gait.volume * 0.8 });
+    this.effects.spawnBurst(from.clone().setY(BOARD_TOP + 0.06), 0xc7ac82, trails ? 10 : 5, {
+      speed: 1.4,
+      life: 0.4,
+    });
+
+    let nextTrail = 0.18;
+    let airborne = false;
+    await this.tweens.to({
+      duration: flight,
+      easing: Ease.linear,
+      onUpdate: (t) => {
+        // Ballistic: a near-constant speed over the ground and a true parabola
+        // up and down, so the figure hangs at the top and drops into the square.
+        const along = 0.88 * t + 0.12 * t * t * (3 - 2 * t);
+        piece.container.position.lerpVectors(from, to, along);
+        piece.container.position.y = from.y + 4 * t * (1 - t) * height;
+        // The contact shadow and team glow are ground discs: they stay behind.
+        if (!airborne && t > 0.03) {
+          airborne = true;
+          piece.setAirborne(true);
+        }
+        // One step across the flight, lingering on the knee drive at the top.
+        if (posed) piece.setMarchProgress(split + t + (0.6 * Math.sin(2 * Math.PI * t)) / (2 * Math.PI));
+        // The crouch springs out into a stretch as the feet leave the tile,
+        // then the body holds its shape until it lands.
+        const spring = Math.min(1, t / 0.1);
+        const recover = THREE.MathUtils.smoothstep(t, 0.1, 0.42);
+        piece.setSquash(t < 0.1 ? 0.85 - 1.35 * (1 - (1 - spring) ** 3) : -0.5 * (1 - recover));
+        // Lean: driving forward off the ground, still carried a little over
+        // the apex, sitting back to reach for the landing, square on touch-down.
+        if (t < 0.5) {
+          const drive = -0.12 - 0.08 * Math.min(1, t / 0.1);
+          const level = THREE.MathUtils.smoothstep(t, 0.1, 0.5);
+          pitch(drive * (1 - level) - 0.05 * level);
+        } else {
+          const fall = (t - 0.5) / 0.5;
+          pitch(-0.05 * (1 - THREE.MathUtils.smoothstep(fall, 0, 0.6)) + 0.09 * Math.sin(Math.PI * fall ** 1.5));
+        }
+        // A thin wake of dust under a rider with no legs to pose.
+        if (trails && !posed && t >= nextTrail && t < 0.88) {
+          nextTrail += 0.2;
+          this.effects.spawnSmoke(piece.container.position.clone().setY(BOARD_TOP + 0.07), {
+            count: 2,
+            radius: 0.22,
+            scale: 0.4,
+            growth: 2.1,
+            life: 0.55,
+            speed: 0.3,
+            rise: 0.1,
+            color: 0x9d9078,
+            opacity: 0.24,
+          });
+        }
+      },
+    });
+    piece.container.position.copy(to);
+    piece.container.quaternion.identity();
+    piece.setSquash(0);
+    piece.setAirborne(false);
+    if (posed) piece.stopMarch(0.2);
+    this.shake.add(0.05);
+    // A charge into a stand-off is not followed by landOn: take the weight here.
+    if (hurry > 1) void this.settle(piece, 0.8);
   }
 
   /**
@@ -5014,6 +5109,7 @@ export class SceneEngine {
     this.impact.dispose();
     this.spellLights.dispose();
     disposeStrikeAssets();
+    disposeMeteorAssets();
     this.board.dispose();
     this.hall.dispose();
     this.battlefield.dispose();
@@ -5037,4 +5133,3 @@ export class SceneEngine {
     }
   }
 }
-    disposeMeteorAssets();

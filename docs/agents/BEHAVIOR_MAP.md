@@ -34,7 +34,7 @@ GC.commit: chess.js applies the move → builds MoveEvent → emits "move"
 ### Quiet move (`SE.animateMove`)
 
 1. The piece moves from `pieces` into `motion` so its mixer keeps ticking.
-2. `glide`: turn to face, march on the walk/run clip with footstep sounds (knights leap in an arc).
+2. `glide`: turn to face, march on the walk/run clip with footstep sounds. Knights hand off to `leap`: a 0.14 s crouch (squash, forward lean) on the run clip pinned at its widest stride, a push-off, then about 0.82 s of flight on a parabola `0.5 + 0.1·distance` high, the ground discs hidden and the legs playing one slow bounding step (never running in the air), leaning forward off the ground and back before a square landing; `landOn` adds the squash and dust. A charge into a stand-off (`hurry > 1`) settles itself.
 3. `landOn`: dust and a settle. Then turn home.
 4. Castling: the rook gets its own `glide`. Promotion: the piece is disposed and the new one grows in.
 5. Last-move highlights, check sound and shake. In hotseat with board rotation on, `swingCamera`.
