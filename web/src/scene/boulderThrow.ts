@@ -122,7 +122,7 @@ function crackField(period: number, seed: number) {
 let surfaces: { map: Shared; normal: Shared } | null = null;
 
 /** Albedo and tangent-space normal maps, generated once and kept. */
-function rockSurfaces() {
+export function rockSurfaces() {
   if (surfaces) return surfaces;
   const lumps = fbm([4, 8, 16, 32, 64], 11);
   const grain = fbm([24, 48], 29);
@@ -240,7 +240,7 @@ const shapeAt = (d: T.Vector3, out: T.Vector3) =>
 let boulderGeometry: T.BufferGeometry | null = null;
 
 /** The unit boulder (radius about 1). Seam-free normals straight from the shape. */
-function sharedBoulder() {
+export function sharedBoulder() {
   if (boulderGeometry) return boulderGeometry;
   const geo = new T.SphereGeometry(1, 40, 28);
   const pos = geo.getAttribute("position");

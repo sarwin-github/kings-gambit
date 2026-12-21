@@ -1,6 +1,7 @@
 import * as T from "three";
 import { Ease, type TweenManager } from "./tween";
 import type { EffectsSystem } from "./effects";
+import { fallingRock, releaseFallingRock } from "./fallingRock";
 import type { SpellLight } from "./spells";
 
 const { smoothstep } = T.MathUtils;
@@ -660,13 +661,12 @@ export async function rockfall(scene:T.Scene,tweens:TweenManager,fx:EffectsSyste
   ];
   await Promise.all(drops.map((d,i)=>boulder(scene,tweens,fx,
     at.clone().addScaledVector(side,d.lane*0.42).addScaledVector(blow,d.depth*0.42),
-    blow,d.size,d.delay,i===drops.length-1)));
+    blow,d.size,d.delay,i===drops.length-1,i)));
 }
 
-async function boulder(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,target:T.Vector3,blow:T.Vector3,size:number,delay:number,last:boolean) {
-  const rock=new T.Mesh(crust(0x3b3733,0x8a8174),new T.MeshStandardMaterial({vertexColors:true,roughness:0.95,flatShading:true}));
-  rock.name="Falling boulder";
-  rock.castShadow=true;
+async function boulder(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,target:T.Vector3,blow:T.Vector3,size:number,delay:number,last:boolean,index:number) {
+  // Weathered fieldstone shared with the monster boulder, not a faceted ball.
+  const rock=fallingRock(index);
   const ground=target.clone().setY(Math.max(0.05,target.y-0.45));
   const start=ground.clone().addScaledVector(blow,-0.55).setY(ground.y+4.4);
   const spin=new T.Vector3(Math.random()*6-3,Math.random()*6-3,Math.random()*6-3);
@@ -688,9 +688,7 @@ async function boulder(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,target
       }
     }});
   } finally {
-    scene.remove(rock);
-    rock.geometry.dispose();
-    rock.material.dispose();
+    releaseFallingRock(rock);
   }
   const hit=ground.clone().setY(ground.y+0.08);
   fx.spawnBurst(hit,0x7d746a,Math.round(10+22*size),{speed:1.6+2.4*size,life:0.6,radius:0.1,gravity:7,size:0.05+0.04*size,rise:1.2});
