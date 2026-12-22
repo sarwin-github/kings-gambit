@@ -48,6 +48,13 @@ const HIGHLIGHT_COLORS: Record<HighlightKind, number> = {
 
 /** How dark an unreachable square goes while a piece is selected. */
 const SHROUD_OPACITY = 0.62;
+/**
+ * Sun glint on the squares. The clear coat and full specular threw a white-hot
+ * highlight at the mirror angle that bloom (high and ultra) spread over the
+ * figures standing there; these keep the polish but take the spike out.
+ */
+const TILE_COAT = 0.4;
+const TILE_SPECULAR = 0.6;
 
 /** Base opacity of the soft glow disc lying flat on the tile. */
 const GLOW_OPACITY: Record<HighlightKind, number> = {
@@ -244,8 +251,9 @@ export class BoardView {
         color: 0xd8d0c0,
         roughness: 0.26,
         metalness: 0,
-        clearcoat: 0.45,
+        clearcoat: 0.45 * TILE_COAT,
         clearcoatRoughness: 0.12,
+        specularIntensity: TILE_SPECULAR,
         envMapIntensity: 0.9,
         normalMap: marble.normalMap,
         normalScale: new THREE.Vector2(0.07, 0.07),
@@ -261,8 +269,9 @@ export class BoardView {
         roughness: 0.3,
         // Slate is a dielectric: 0.12 was a non-physical blend.
         metalness: 0,
-        clearcoat: 0.6,
+        clearcoat: 0.6 * TILE_COAT,
         clearcoatRoughness: 0.25,
+        specularIntensity: TILE_SPECULAR,
         envMapIntensity: 0.8,
         normalMap: marble.normalMap,
         normalScale: new THREE.Vector2(0.45, 0.45),
@@ -902,9 +911,10 @@ export class BoardView {
     const maps = this.realmMaps.get(id) ?? this.marbleMaps;
     [this.lightTileMaterial, this.darkTileMaterial].forEach((mat, i) => {
       mat.map = maps[i];
-      mat.metalness = id === "machine" ? 0.32 : 0;
+      // Machine plates were 0.32 metal: the sun off them washed out half the board.
+      mat.metalness = id === "machine" ? 0.1 : 0;
       mat.roughness = id === "machine" ? 0.58 : id === "marsh" ? 0.21 : i ? 0.3 : 0.26;
-      mat.clearcoat = id === "machine" ? 0.12 : id === "marsh" ? 0.68 : i ? 0.6 : 0.45;
+      mat.clearcoat = (id === "machine" ? 0.12 : id === "marsh" ? 0.68 : i ? 0.6 : 0.45) * TILE_COAT;
     });
     this.lightTileMaterial.color.setHex(look.board.light);
     this.darkTileMaterial.color.setHex(look.board.dark);

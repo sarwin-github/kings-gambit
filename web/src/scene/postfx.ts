@@ -13,6 +13,30 @@ import type { ArenaLook } from "./arena";
 import { ARENA_LOOKS, DEFAULT_ARENA } from "./arena";
 import { QUALITY_SETTINGS, type QualityPreset } from "./quality";
 
+/** Most a single pixel adds to the bloom, above the threshold (linear light). */
+export const BLOOM_EXCESS_CAP = 1.0;
+
+/** The high-pass line three's UnrealBloomPass ends on; replaced by softKneeBloom. */
+const HIGH_PASS_OUT = "gl_FragColor = mix( outputColor, texel, alpha );";
+
+/**
+ * three's bloom passes a pixel's whole colour once it clears the threshold, so
+ * a sun glint on the polished squares (luminance far above 1) flooded the
+ * figures standing on it with haze. Only the part above the threshold glows
+ * now, capped per pixel: spells and fire still bloom, a glint can't white out
+ * the board.
+ */
+export function softKneeBloom(bloom: UnrealBloomPass): void {
+  const material = bloom.materialHighPassFilter;
+  if (!material.fragmentShader.includes(HIGH_PASS_OUT)) return;
+  material.fragmentShader = material.fragmentShader.replace(
+    HIGH_PASS_OUT,
+    `float excess = min( max( v - luminosityThreshold, 0.0 ), ${BLOOM_EXCESS_CAP.toFixed(2)} );\n` +
+      "\t\t\tgl_FragColor = vec4( texel.rgb * ( excess / max( v, 1e-4 ) ), 1.0 );",
+  );
+  material.needsUpdate = true;
+}
+
 /**
  * SSAO draws its normal buffer through one override material for every mesh.
  * three re-derives that material's program each time the next mesh differs in
@@ -204,6 +228,7 @@ export class PostFX {
         this.bloom.radius,
         this.bloom.threshold,
       );
+      softKneeBloom(bloom);
       composer.addPass(bloom);
       this.bloomPass = bloom;
     }
