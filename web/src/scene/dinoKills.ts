@@ -29,7 +29,6 @@ import type { PieceView } from "./pieces";
 import type { EffectsSystem, ShakeSystem } from "./effects";
 import { Ease, type TweenManager } from "./tween";
 import { robotVolley } from "./robotVolley";
-import { TEMPLAR_DEATH } from "./templarDust";
 import type { PoseHook } from "./handSpears";
 
 // ------------------------------------------------------------------ the plan (pure)
@@ -644,20 +643,14 @@ async function landKill(
   else await Promise.all([fall, hold(recovery)]);
   unzoom();
 
-  // The victim's army death and banishment, and the last step onto the square, as for any capture.
-  const fallen = victimArmy === "templars" && victim.hasAnimations ? stage.banish(victim, blow) : null;
-  // The dinosaur steps in as the Templar's ash settles (the last half second of templarDust).
-  if (fallen) await Promise.race([fallen, hold(Math.max(0, TEMPLAR_DEATH - 0.5))]);
-  const advance = async () => {
-    // A carcass crumbles where it lies, so the dinosaur can step in sooner than past an army death.
-    if (!fallen && victimArmy && victim.hasAnimations) await hold(wizardFall ? 1.37 : victimArmy === "dinosaurs" ? 0.5 : 0.82);
-    if (stage.disposed() || !attacker.container.parent) return;
-    const here = attacker.container.position.clone();
-    const goal = home ?? to;
-    if (here.distanceTo(goal) > 0.04) await stage.glide(attacker, here, goal, false, 1.5);
-  };
-  const gone = fallen ?? (victimArmy === "dinosaurs" && victim.hasAnimations ? carcass(stage, victim, blow) : stage.banish(victim, blow));
-  await Promise.all([gone, fallen, advance()]);
+  // The victim's army death and banishment, then the last step onto the square.
+  // The dinosaur holds its ground until the body is gone: it never walks onto
+  // a square where the victim is still dying, crumbling or burning away.
+  await (victimArmy === "dinosaurs" && victim.hasAnimations ? carcass(stage, victim, blow) : stage.banish(victim, blow));
+  if (stage.disposed() || !attacker.container.parent) return;
+  const here = attacker.container.position.clone();
+  const goal = home ?? to;
+  if (here.distanceTo(goal) > 0.04) await stage.glide(attacker, here, goal, false, 1.5);
   audio.play("place", 0.5);
 }
 
