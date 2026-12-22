@@ -1001,12 +1001,15 @@ export function dinoFeatherMaterial(rank: DinoRank, side: DinoSide): T.MeshStand
     uDinoFlutter: { value: new T.Vector2(pawn ? 0.0035 : rank === "n" ? 0.0045 : 0.004, pawn ? 9 : 6.5) },
     uDinoTip: { value: ratio },
     uDinoBar: { value: 0.2 },
-    // The black pawn: brighter edges, so it still reads on a dark square.
-    uDinoEdge: { value: pawn ? (side === "w" ? 1 : 1.6) : 0 },
-    uDinoSheen: { value: pawn ? new T.Color(side === "w" ? 0x5a4a1e : 0x2e2616) : new T.Color(0) },
-    uDinoSheen2: { value: pawn ? new T.Color(side === "w" ? 0x4a4628 : 0x262418) : new T.Color(0) },
+    // The black pawn: the additive edge and sheen are kept faint, or they lift
+    // its dark wing cards into a pale olive patch on the flank.
+    uDinoEdge: { value: pawn ? (side === "w" ? 1 : 0.45) : 0 },
+    uDinoSheen: { value: pawn ? new T.Color(side === "w" ? 0x5a4a1e : 0x1c170e) : new T.Color(0) },
+    uDinoSheen2: { value: pawn ? new T.Color(side === "w" ? 0x4a4628 : 0x18160f) : new T.Color(0) },
     // The barb highlight: warm and faint (never plastic, never blue).
-    uDinoAniso: { value: new T.Vector3(1, 0.9, 0.72).multiplyScalar(pawn ? 0.05 : 0.045) },
+    // It is emissive (it ignores the albedo), so the black pawn takes far less:
+    // at the white strength it washed its dark wing out to pale olive.
+    uDinoAniso: { value: new T.Vector3(1, 0.9, 0.72).multiplyScalar(pawn ? (side === "w" ? 0.05 : 0.014) : 0.045) },
   };
   own(material, `dino-feather-${rank}`, "dino-feather-5", uniforms, (shader) => {
     let v = shader.vertexShader, f = shader.fragmentShader;
@@ -1041,9 +1044,15 @@ vDinoShell = shell;
   // The pawn's back, neck top and head top (facing up, in front of the
   // tail root): short down, about half as long, so it reads as soft skin from above.
   float dinoDownV = uDinoDown.x * smoothstep(0.1, 0.5, normal.y) * smoothstep(uDinoDown.y - 0.03, uDinoDown.y + 0.01, position.z);
-  float dinoLen = fuzz * uDinoFuzzLen * shell * (1.0 - 0.5 * dinoDownV);
+  // Where the surface turns edge-on to the view the shells close in on the
+  // skin and lose their tip sag: stacked there they only made a ragged fringe
+  // along the outline.
+  vec3 dinoVN = normalize(normalMatrix * objectNormal + vec3(0.0, 1e-5, 0.0));
+  vec3 dinoVP = normalize((modelViewMatrix * vec4(transformed, 1.0)).xyz);
+  float dinoFace = smoothstep(0.1, 0.45, abs(dot(dinoVN, dinoVP)));
+  float dinoLen = fuzz * uDinoFuzzLen * shell * (1.0 - 0.5 * dinoDownV) * mix(0.4, 1.0, dinoFace);
   transformed += normalize(objectNormal + vec3(0.0, 1e-5, 0.0)) * dinoLen;
-  transformed.y -= 0.35 * dinoLen * shell;
+  transformed.y -= 0.35 * dinoLen * shell * dinoFace;
 }`;
 
 const FUZZ_FRAGMENT_PARS = `
@@ -1063,9 +1072,14 @@ const FUZZ_COLOR = `
   float dinoStrand = texture2D(uDinoStrand, dinoFp.zy).r * dinoFw.x +
     texture2D(uDinoStrand, dinoFp.xz + 0.37).r * dinoFw.y +
     texture2D(uDinoStrand, dinoFp.xy + 0.71).r * dinoFw.z;
+  // Near the silhouette (surface edge-on to the view) the outer shells keep
+  // fewer strands and a little less light, so the outline is soft, not a
+  // jagged pale fringe.
+  float dinoEdge = 1.0 - abs(dot(normalize(vNormal), normalize(vViewPosition)));
+  dinoEdge *= dinoEdge;
   // Strands thin out with height, and where the plumage is short.
-  if (vDinoFP.w < 0.03 || dinoStrand < vDinoShell * 0.8 + 0.1 + 0.3 * (1.0 - vDinoFP.w)) discard;
-  diffuseColor.rgb *= mix(0.8, 1.0, vDinoShell);
+  if (vDinoFP.w < 0.03 || dinoStrand < vDinoShell * 0.8 + 0.1 + 0.3 * (1.0 - vDinoFP.w) + 0.8 * dinoEdge * vDinoShell) discard;
+  diffuseColor.rgb *= mix(0.8, 1.0, vDinoShell) * (1.0 - 0.15 * dinoEdge * vDinoShell);
   // The down on the pawn's back: each strand a little lighter or darker,
   // darker at the root, a broad soft mottle and a faintly darker midline, so
   // it is not one flat tone.
@@ -1163,7 +1177,7 @@ export function dinoFuzz(body: T.SkinnedMesh, rank: DinoRank, _side: DinoSide): 
     uDinoDown: { value: new T.Vector2(rank === "p" ? 1 : 0, bindZ(body, "Tail1")) },
     uDinoNoiseT: { value: noiseTexture() },
   };
-  own(material, `dino-fuzz-${rank}`, "dino-fuzz-3", uniforms, (shader) => {
+  own(material, `dino-fuzz-${rank}`, "dino-fuzz-4", uniforms, (shader) => {
     let v = shader.vertexShader, f = shader.fragmentShader;
     v = inject(v, "#include <common>", FUZZ_VERTEX_PARS);
     v = inject(v, "#include <project_vertex>", FUZZ_VERTEX_MAIN, true);

@@ -4,7 +4,7 @@ import {
   dinoFeatherMaterial, dinoFuzz, dinoHideMaterial, dinoKeratin, dinoPalette, dinoShade, finishDinoSkin,
   type DinoPart, type DinoRank, type DinoSide,
 } from "./dinoSkin";
-import { coat, flankSampler, legFeathers, newFeatherSink, sinkGeometry, tailFeathers, wing } from "./dinoFeathers";
+import { coat, flankSampler, newFeatherSink, sinkGeometry, tailFeathers, wing } from "./dinoFeathers";
 import { dinoClips, type DinoBody } from "./dinoMotion";
 import { groundClampClip } from "./dinoGroundClamp";
 import { smoothNormals } from "./dinoNormals";
@@ -489,7 +489,7 @@ const SPECS: Record<DinoRank, Spec> = {
       // hip heights H (H = 0.13): trunk ~0.7 H deep and ~0.6 H wide, the
       // shoulders ~0.55 H ahead of the hip, a short strong S-neck with the
       // head ~0.6 H above the hip. The level tail is shortened for the board
-      // (the 1.7x pawn stays within ~1.5 squares).
+      // (the 1.445x pawn stays within ~1.5 squares).
       st(0.142, -0.243, 0.002, 0.002, 0.002), st(0.142, -0.229, 0.005, 0.005, 0.0045),
       st(0.141, -0.207, 0.0085, 0.0085, 0.007), st(0.14, -0.18, 0.013, 0.0135, 0.0105),
       st(0.139, -0.15, 0.019, 0.022, 0.016), st(0.138, -0.112, 0.025, 0.033, 0.023),
@@ -612,8 +612,8 @@ const DETAIL = [1, 0.9, 1, 0, 0, 0, 0, 0, 1, 0.25];
 export const BOARD_GROWTH = 1.3;
 /** Every rank grows a further 50% on top of that, at the user's request, so the king and queen stay the tallest. */
 export const RANK_GROWTH = 1.5;
-/** The pawn grows a further 70% on top of that, at the user's request. */
-export const PAWN_GROWTH = 1.7;
+/** The pawn grows a further 70% on top of that, then 15% back down (1.7 x 0.85), both at the user's request. */
+export const PAWN_GROWTH = 1.445;
 
 export function dinosaurFigure(side: Faction, rank: PieceKind) {
   const R = rank as DinoRank, sideKey: DinoSide = side === "b" ? "b" : "w";
@@ -1865,16 +1865,14 @@ export function dinosaurFigure(side: Faction, rank: PieceKind) {
         foldTarget: [l.H.x * (R === "p" ? 1.1 : 1.5), Number.isFinite(backY(l.H.z)) ? lerp(l.H.y, backY(l.H.z), R === "p" ? 0.9 : 0.7) : l.H.y + 0.01, l.H.z - 0.06], flank,
       });
     });
-    if (R === "p") legs.forEach((l, i) => legFeathers(sink, {
-      knee: v3(l.K), ankle: v3(l.A), toe: v3(l.B), side: l.σ > 0 ? 1 : -1, bones: { shin: l.knee, meta: l.foot },
-      count: 7, length: 0.045, color, tip, seed: 31 + i,
-    }));
+    // (No leg feather cards: on the pawn they read as loose leaves at board distance.)
     // Microraptor: a narrow frond lying flat on the back half, two short streamers;
     // Oviraptor: a short fan at the tip. (The Velociraptor is scaly.)
     const pts = tailPts(R === "p" ? sT1 * 0.5 : 0.07, R === "b" ? 4 : 8);
     tailFeathers(sink, {
       points: pts.map(v3), bones: tailBones(pts), style: R === "b" ? "fan-tip" : "frond",
-      length: R === "p" ? 0.034 : 0.085, ...(R === "p" ? { baseLength: 0.01, spacing: 0.009 } : {}), color, tip, seed: 51,
+      // Pawn: fewer, broader vanes that shingle into one smooth frond (no splits).
+      length: R === "p" ? 0.038 : 0.085, ...(R === "p" ? { baseLength: 0.02, spacing: 0.012, width: 0.38, segments: [3, 3] as [number, number], splits: 0, outline: 0.3 } : {}), color, tip, seed: 51,
     });
     if (R === "p") tailFeathers(sink, { points: pts.map(v3), bones: tailBones(pts), style: "streamers", length: 0.03, color, tip, seed: 52 });
     if (R === "b") { const bt = tailPts(sT1 * 0.9, 8); tailFeathers(sink, { points: bt.map(v3), bones: tailBones(bt), style: "frond", length: 0.05, baseLength: 0.03, spacing: 0.03, segments: [2, 3], color, tip, seed: 53 }); }
@@ -1902,9 +1900,9 @@ export function dinosaurFigure(side: Faction, rank: PieceKind) {
         tint: (i, p, n) => { const c = dinoShade(R, sideKey, n, p, PARTS[part[i]], 0, new T.Color()); if (R === "b") c.lerp(featherC, 0.2); return [c.r, c.g, c.b]; },
         thin: { fuzz, keep: 0.35 },
         scaleAt: (i) => (PARTS[part[i]] === "leg" ? 0.6 : 1),
-        // Pawn: no contour cards over the top of the body (head, neck, back,
-        // flanks); feathers stay on the wings, tail, thighs and belly.
-        keep: R === "p" ? (i, cn) => !(PARTS[part[i]] === "head" || PARTS[part[i]] === "neck" || PARTS[part[i]] === "body") || cn.y < -0.35
+        // Pawn: no contour cards at all (they read as leaves and shards); its
+        // body, thighs and tail base are the soft down, its feathers the wings and frond.
+        keep: R === "p" ? () => false
           // Bishop: none on the top of the skull, where they lay over the casque.
           : R === "b" ? (i, cn) => !(PARTS[part[i]] === "head" && cn.y > 0.1) : undefined,
       });

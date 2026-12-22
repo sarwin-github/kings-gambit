@@ -504,10 +504,10 @@ export function wing(s: FeatherSink, o: WingOptions): void {
       root: f.root.toArray() as V3, dir: f.dir.toArray() as V3, up: f.up.toArray() as V3,
       length: f.len, width: f.width * jit(r, 0.14), camber: camber * jit(r, 0.08), bend: bend * jit(r, 0.3), twist: twist + sjit(r, 0.06), color: o.color,
       bones: f.bones, blend: f.blend, phase: r() * Math.PI * 2, flip: f.flip,
-      segments: seg, shade: jit(r, 0.03), outline: 0.8, splits,
+      segments: seg, shade: jit(r, 0.03), outline: 0.5, splits,
     });
-  for (const f of prim) conformed([3, 4], () => card(f, [3, 4], 0.28, 0.12, o.folded ? 0.06 : 0.2, 0.6));
-  for (const f of sec) conformed([3, 3], () => card(f, [3, 3], 0.28, 0.1, 0.08, 0.6));
+  for (const f of prim) conformed([3, 4], () => card(f, [3, 4], 0.28, 0.12, o.folded ? 0.06 : 0.2, 0.25));
+  for (const f of sec) conformed([3, 3], () => card(f, [3, 3], 0.28, 0.1, 0.08, 0.25));
 
   // ---- coverts: rows over the flight-feather bases, along hand and forearm,
   // in order from the finger tip to the elbow, so no join shows.
@@ -530,9 +530,9 @@ export function wing(s: FeatherSink, o: WingOptions): void {
     };
   };
   const rows = [
-    { n: Math.ceil(chain.length / 1.4), len: 0.46, lift: 0.014, back: 0.04, seg: [3, 2] as [number, number], splits: 0.3 },
-    { n: Math.ceil(chain.length / 2.2), len: 0.3, lift: 0.024, back: 0.07, seg: [3, 2] as [number, number], splits: 0 },
-    { n: Math.ceil(chain.length / 3), len: 0.18, lift: 0.032, back: 0.1, seg: [2, 2] as [number, number], splits: 0 },
+    { n: Math.ceil(chain.length / 2), len: 0.46, lift: 0.014, back: 0.04, seg: [3, 2] as [number, number], splits: 0 },
+    { n: Math.ceil(chain.length / 3), len: 0.3, lift: 0.024, back: 0.07, seg: [3, 2] as [number, number], splits: 0 },
+    { n: Math.ceil(chain.length / 4), len: 0.18, lift: 0.032, back: 0.1, seg: [2, 2] as [number, number], splits: 0 },
   ];
   const lift = o.folded ? out : null;
   for (const row of rows)
@@ -547,9 +547,9 @@ export function wing(s: FeatherSink, o: WingOptions): void {
       const root = f.root.clone().addScaledVector(f.dir, -row.back * f.len * jit(r, 0.25)).addScaledVector(n, stack * L);
       conformed(row.seg, () => featherCard(s, {
         root: root.toArray() as V3, dir: spin(f.dir, f.up, sjit(r, 0.06)).toArray() as V3, up: f.up.toArray() as V3,
-        length: len, width: Math.max(f.width * 0.9, len * 0.34) * jit(r, 0.14), camber: 0.3 * jit(r, 0.1), bend: 0.12 * jit(r, 0.3), twist: sjit(r, 0.1),
+        length: len, width: Math.max(f.width * 0.5, len * 0.36) * jit(r, 0.12), camber: 0.3 * jit(r, 0.1), bend: 0.12 * jit(r, 0.3), twist: sjit(r, 0.1),
         color: o.color, bones: [f.bones[0], f.bones[0]], phase: r() * Math.PI * 2, flip: f.flip,
-        segments: row.seg, shade: jit(r, 0.03) * 0.97, outline: 0.9, splits: row.splits,
+        segments: row.seg, shade: jit(r, 0.03) * 0.97, outline: 0.5, splits: row.splits,
       }));
     }
 
@@ -652,8 +652,14 @@ export interface TailFeatherOptions {
   baseLength?: number;
   /** frond: distance along the tail between feathers on one side (default from the width, at most 14 a side). */
   spacing?: number;
-  /** Frond card segments [across, along]; default [4, 6], or [4, 5] when dense. */
+  /** Frond card segments [across, along]; default [3, 4], or [3, 3] when dense. */
   segments?: [number, number];
+  /** Frond: expected vane splits per card (default .35 on cards with 3+ rows). */
+  splits?: number;
+  /** Frond: per-card outline variation 0..1 (default .8). */
+  outline?: number;
+  /** Frond: vane width as a share of length (default .3). */
+  width?: number;
 }
 
 export function tailFeathers(s: FeatherSink, o: TailFeatherOptions): void {
@@ -692,7 +698,7 @@ export function tailFeathers(s: FeatherSink, o: TailFeatherOptions): void {
       const dir = spin(tan, Y, side * (0.07 + sjit(r, 0.02))).addScaledVector(Y, 0.04).normalize();
       const root = p.clone().addScaledVector(tan, -0.06 * L).addScaledVector(lat, side * 0.01 * L);
       card(root, dir, reject(Y, dir, lat), L * jit(r, 0.06), L / 8, [boneAt(last), boneAt(last)], 0, {
-        camber: 0.22, bend: 0.06, twist: side * 0.12, flip: side > 0 ? false : true, segments: [3, 6], outline: 0.5, splits: 0.8,
+        camber: 0.22, bend: 0.06, twist: side * 0.12, flip: side > 0 ? false : true, segments: [3, 6], outline: 0.4, splits: 0.3,
       });
     }
     return;
@@ -731,7 +737,7 @@ export function tailFeathers(s: FeatherSink, o: TailFeatherOptions): void {
   }
 
   // frond: pairs at ~45°, lengths growing toward the tip, closed with a terminal tuft.
-  const w = 0.3;
+  const w = o.width ?? 0.3;
   const spacing = o.spacing ?? ((w * L * 0.5) / Math.sin(Math.PI / 4)) * 0.7;
   const perSide = Math.max(2, Math.min(o.spacing ? 48 : 14, Math.round(total / spacing)));
   const base = Math.min(1, Math.max(0.1, (o.baseLength ?? L * 0.5) / L));
@@ -752,8 +758,8 @@ export function tailFeathers(s: FeatherSink, o: TailFeatherOptions): void {
       // Shingled tipward: each pair lies over the base of the next one.
       const root = p.clone().addScaledVector(Y, 0.002 * L * (perSide - k));
       card(root, dir, up, len, len * w * jit(r, 0.1), [boneAt(i), boneAt(i + 1)], 0.6, {
-        camber: 0.22 * jit(r, 0.1), bend: 0.06 * jit(r, 0.4), twist: side * 0.05 + sjit(r, 0.05), flip: flipFor(dir, up, tan.clone().negate()), segments: fseg,
-        outline: 0.8, splits: fseg[1] >= 3 ? 0.35 : 0,
+        camber: 0.16 * jit(r, 0.1), bend: 0.06 * jit(r, 0.4), twist: side * 0.05 + sjit(r, 0.05), flip: flipFor(dir, up, tan.clone().negate()), segments: fseg,
+        outline: o.outline ?? 0.8, splits: o.splits ?? (fseg[1] >= 3 ? 0.35 : 0),
       });
     }
   }
@@ -763,7 +769,7 @@ export function tailFeathers(s: FeatherSink, o: TailFeatherOptions): void {
     const dir = spin(tan, Y, k * 0.22 + sjit(r, 0.04)).addScaledVector(Y, -0.04).normalize();
     const len = L * (k === 0 ? 1 : 0.92) * jit(r, 0.06);
     card(p.clone().addScaledVector(tan, -0.12 * L).addScaledVector(Y, 0.003 * L * (2 - Math.abs(k))), dir, reject(Y, dir, lat), len, len * w, [boneAt(last), boneAt(last)], 0, {
-      camber: 0.24, bend: 0.1, twist: k * 0.1, flip: k > 0, segments: [3, 4], outline: 0.6, splits: 0.7,
+      camber: 0.24, bend: 0.1, twist: k * 0.1, flip: k > 0, segments: [3, 4], outline: Math.min(0.6, o.outline ?? 0.6), splits: o.splits ?? 0.7,
     });
   }
 }
