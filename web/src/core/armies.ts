@@ -19,12 +19,22 @@ export const armies = {
     flame: 0xffb72e,
     attack: "Sunlit slash",
   },
+  dinosaurs: {
+    name: "Dinosaurs",
+    hue: "#edac71",
+    flame: 0xde8f46,
+    attack: "Primal charge",
+  },
   monsters: {
     name: "Monsters",
     hue: "#a3e776",
     flame: 0x8cef40,
     attack: "Seismic stomp",
   },
+};
+export const dinosaurSpecies = {
+  p: "Microraptor", n: "Velociraptor", b: "Oviraptor",
+  r: "Triceratops", q: "Young Carnotaurus", k: "Young T. rex",
 };
 export type Army = keyof typeof armies;
 export type Lineup = Record<Faction, Army>;

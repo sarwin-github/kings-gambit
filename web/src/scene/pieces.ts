@@ -14,6 +14,8 @@ const NEAR_TRIS = 60000;
 
 // Keep original skin weights, UVs and normals. Only the triangle list changes.
 function boardMesh(source: THREE.BufferGeometry, near = false) {
+  // Thin cards (dinosaur feathers) that simplification shreds.
+  if (source.userData.noBoardLod) return source;
   const cache = near ? nearMeshes : boardMeshes;
   const cached = cache.get(source);
   if (cached) return cached;
@@ -33,7 +35,10 @@ function boardMesh(source: THREE.BufferGeometry, near = false) {
     new Uint32Array(from.array), pos.array, stride, 3 * Math.floor(target / 3),
     near ? 0.01 : stride > 3 ? 0.0015 : index.count > 300000 ? 0.006 : 0.003,
   );
-  const reduced = new THREE.BufferGeometry();
+  // Instanced sources (dinosaur fuzz shells) keep their instances.
+  const instanced = (source as THREE.InstancedBufferGeometry).isInstancedBufferGeometry;
+  const reduced = instanced ? new THREE.InstancedBufferGeometry() : new THREE.BufferGeometry();
+  if (instanced) (reduced as THREE.InstancedBufferGeometry).instanceCount = (source as THREE.InstancedBufferGeometry).instanceCount;
   for (const [key, attr] of Object.entries(source.attributes)) reduced.setAttribute(key, attr);
   reduced.setIndex(new THREE.BufferAttribute(pos.count < 65535 ? new Uint16Array(indices) : indices, 1));
   cache.set(source, reduced);
@@ -68,6 +73,28 @@ function drainBoardMeshes(deadline?: IdleDeadline) {
     idle(drainBoardMeshes);
   }
 }
+/**
+ * SkeletonUtils.clone gives every SkinnedMesh of a figure its own Skeleton,
+ * even where the template's meshes share one (garments, feathers and fuzz
+ * bound to the body's): a dinosaur board carried 164 skeletons and 4756
+ * bones, each updated and uploaded every frame. Within one piece, meshes
+ * whose template meshes shared a Skeleton and bind matrix share one again.
+ * Pieces still never share with each other.
+ */
+function shareClonedSkeletons(source: THREE.Object3D, clone: THREE.Object3D) {
+  const first = new Map<THREE.Skeleton, [THREE.SkinnedMesh, THREE.SkinnedMesh]>();
+  const visit = (a: THREE.Object3D, b: THREE.Object3D) => {
+    const from = a as THREE.SkinnedMesh, to = b as THREE.SkinnedMesh;
+    if (from.isSkinnedMesh && to.isSkinnedMesh && from.skeleton && to.skeleton) {
+      const seen = first.get(from.skeleton);
+      if (!seen) first.set(from.skeleton, [from, to]);
+      else if (seen[0].bindMatrix.equals(from.bindMatrix)) to.skeleton = seen[1].skeleton;
+    }
+    for (let i = 0; i < a.children.length && i < b.children.length; i++) visit(a.children[i], b.children[i]);
+  };
+  visit(source, clone);
+}
+
 function queueBoardMesh(source: THREE.BufferGeometry) {
   if (boardMeshes.has(source) || pendingBoardMeshes.has(source)) return;
   pendingBoardMeshes.add(source);
@@ -80,6 +107,8 @@ function queueBoardMesh(source: THREE.BufferGeometry) {
 
 import { figure } from "./armyFigures";
 import { loadFigureCache, preloadFigureCache, withFigureCache } from "./figureCache";
+import { dinoModelFigure, preloadDinoModels, releaseDinoModels } from "./dinoModels";
+import { dinoGroundAnchor } from "./dinoAnchor";
 import { initialLineup, type Lineup } from "../core/armies";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -98,6 +127,8 @@ import { radialTexture } from "./textures";
 import { wearSurface } from "./detail";
 import { Ease, type TweenManager } from "./tween";
 import { attachWeapons, type AttachedArms } from "./weapons";
+import { DinoSpring } from "./dinoSpring";
+import { ROAR_FADE_S, RoarScheduler } from "./roarScheduler";
 
 /**
  * Minimum WORLD-space radius for a rigid sub-mesh of a figure to be worth a
@@ -130,6 +161,15 @@ export const FACTION_ACCENT: Record<Faction, number> = {
   w: 0x6ea8ff,
   b: 0xff5a4a,
 };
+
+/**
+ * Dinosaurs take a blow as a short dark-red bruise: the hide's own colour is
+ * multiplied toward this (darker, a little redder), so the texture stays
+ * readable, with only a faint warm glow instead of the bright red flash.
+ */
+const BRUISE = new THREE.Color(0.52, 0.3, 0.27);
+const BRUISE_GLOW = 0x5a0c06;
+const bruiseTint = new THREE.Color();
 
 /** Light that burns along the dissolving edge — one hue per civilisation. */
 const DISSOLVE_EMBER: Record<Faction, number> = {
@@ -178,14 +218,21 @@ float dvNoise(vec3 p) {
  * apart into the air instead of blinking out.
  *
  * @param heightBias how much the burn sweeps from the soles upward (0 = even)
+ * @param source the material this one was cloned from. Material.clone drops
+ *   onBeforeCompile, so a source that opts in with userData.chainShader (the
+ *   dinosaur skin, dinoSkin.ts) has its own patch run first and kept.
  */
 function installDissolve(
   material: THREE.MeshStandardMaterial,
   uniforms: DissolveUniforms,
   heightBias: number,
+  source?: THREE.Material,
 ): void {
   const bias = heightBias.toFixed(3);
-  material.onBeforeCompile = (shader) => {
+  const prior = source?.userData.chainShader ? source : null;
+  const priorKey = prior ? prior.customProgramCacheKey() + "|" : "";
+  material.onBeforeCompile = (shader, renderer) => {
+    prior?.onBeforeCompile(shader, renderer);
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nvarying vec3 vDissolveP;")
@@ -227,7 +274,7 @@ if (uDissolve > 0.001) {
   };
   // Two materials with identical parameters but different injected source would
   // otherwise share one compiled program.
-  material.customProgramCacheKey = () => `dissolve-${bias}`;
+  material.customProgramCacheKey = () => `${priorKey}dissolve-${bias}`;
   material.needsUpdate = true;
 }
 
@@ -296,6 +343,10 @@ export interface PieceClips {
   walk?: THREE.AnimationClip;
   /** Looping in-place run — the knight charging through its leap. */
   run?: THREE.AnimationClip;
+  /** One-shot roar a royal dinosaur plays over its idle at random times (roarScheduler.ts). */
+  roar?: THREE.AnimationClip;
+  /** A dinosaur's full capture combo (dinoMotion.ts; staged by dinoKills.ts); its userData times are clip seconds. */
+  kill?: THREE.AnimationClip;
 }
 
 export type ClipName = keyof PieceClips;
@@ -375,6 +426,8 @@ export class PieceView {
   private alarm = 0;
   /** 1 right after a blow lands, decaying — drives the red hit flash. */
   private hit = 0;
+  /** Dinosaur hides (by material name) bruise instead of flashing; base colours to multiply. */
+  private readonly bruiseBase = new Map<THREE.MeshStandardMaterial, THREE.Color>();
   /** 1 right after the figure sets down, decaying — flares the ground aura. */
   private aura = 0;
   /** Set once the death clip starts so nothing pulls the corpse back up. */
@@ -445,6 +498,10 @@ export class PieceView {
   private fade = 1;
 
   private mixer: THREE.AnimationMixer | null = null;
+  /** Dinosaur tails and necks lag turns and stops (dinoSpring.ts); null for other rigs. */
+  private spring: DinoSpring | null = null;
+  /** When this piece roars, for rigs that carry a roar clip; null for the rest. */
+  private roar: RoarScheduler | null = null;
   private actions = new Map<ClipName, THREE.AnimationAction>();
   private activeOneShot: ClipName | null = null;
   private idleLooping = false;
@@ -475,7 +532,7 @@ export class PieceView {
   ) {
     this.kind = kind;
     const size = model.userData.integratedEquipment ? FANTASY_SCALE : 1;
-    this.displayedHeight = PIECE_HEIGHT[kind] * size * (model.userData.heightScale ?? 1);
+    this.displayedHeight = model.userData.boardHeight ?? PIECE_HEIGHT[kind] * size * (model.userData.heightScale ?? 1);
     this.color = color;
     this.majestic = ROYAL_KINDS.includes(kind);
 
@@ -513,11 +570,13 @@ export class PieceView {
       const source = mesh.material as THREE.MeshStandardMaterial;
       const material = source.clone();
       applyFactionLook(material, color, ownLivery);
-      installDissolve(material, this.dissolveUniforms, 0.85);
+      installDissolve(material, this.dissolveUniforms, 0.85, source);
       mesh.material = material;
       this.materials.push(material);
       this.meshes.push(mesh);
       this.originals.push(mesh.geometry);
+      // Dinosaurs (procedural hides by name, sculpted models by their ownTint tag) bruise instead of flashing.
+      if ((/^dino-/.test(material.name) || material.userData.ownTint) && material.color) this.bruiseBase.set(material, material.color.clone());
     });
 
     const accent = FACTION_ACCENT[color];
@@ -733,6 +792,8 @@ export class PieceView {
     if (!rigged && entries.length === 0) return;
 
     this.mixer = new THREE.AnimationMixer(model);
+    this.spring = DinoSpring.attach(model);
+    if (clips.roar) this.roar = new RoarScheduler(clips.roar.duration);
     for (const name of entries) {
       const clip = clips[name];
       if (!clip) continue;
@@ -744,7 +805,8 @@ export class PieceView {
     // A finished strike returns to the stance on its own; death stays clamped.
     this.mixer.addEventListener("finished", (event) => {
       const action = (event as unknown as { action: THREE.AnimationAction }).action;
-      if (this.activeOneShot === "attack" && action === this.actions.get("attack")) {
+      const shot = this.activeOneShot;
+      if ((shot === "attack" || shot === "kill") && action === this.actions.get(shot)) {
         this.playIdle(0.2);
       }
     });
@@ -785,6 +847,15 @@ export class PieceView {
   /** Whether this sculpt actually carries a given clip (rigs differ per rank). */
   hasClip(name: ClipName): boolean {
     return this.actions.has(name);
+  }
+
+  /** World length of one step for a march clip that declares `userData.stepLength` (in its Hips' parent units), else null. */
+  marchStepLength(name: MarchClip): number | null {
+    const step = this.actions.get(name)?.getClip().userData.stepLength;
+    if (typeof step !== "number" || !this.mixer) return null;
+    let hips: THREE.Object3D | undefined;
+    (this.mixer.getRoot() as THREE.Object3D).traverse((o) => { if (!hips && o.name === "Hips") hips = o; });
+    return hips?.parent ? step * hips.parent.getWorldScale(new THREE.Vector3()).x : null;
   }
 
   get isMarching(): boolean {
@@ -849,8 +920,31 @@ export class PieceView {
     this.mixer.update(0);
   }
 
+  /** A royal dinosaur roars now and then while it stands idle, never mid-move or mid-fight. */
+  private updateRoar(delta: number): void {
+    const roar = this.actions.get("roar");
+    if (!roar || !this.roar) return;
+    const idle = this.idleLooping && !this.activeOneShot && !this.marchLoop && !this.slain && this.idleWanted;
+    const event = this.roar.tick(delta, idle, roar.isRunning());
+    if (event === "start") {
+      roar.reset();
+      roar.setLoop(THREE.LoopOnce, 1);
+      roar.clampWhenFinished = true;
+      roar.setEffectiveTimeScale(1);
+      roar.setEffectiveWeight(1);
+      roar.fadeIn(ROAR_FADE_S).play();
+      this.actions.get("idle")?.fadeOut(ROAR_FADE_S);
+    } else if (event === "end") {
+      this.idleLooping = false;
+      this.playIdle(ROAR_FADE_S);
+    }
+  }
+
   /** Crossfades back to the looping combat stance. */
   playIdle(fade = 0.25): void {
+    // A roar still playing over the stance gives way to it.
+    const roar = this.actions.get("roar");
+    if (roar?.isRunning()) roar.fadeOut(Math.max(0.2, fade));
     // A stride left running underneath would blend into the stance and keep the
     // legs walking on the spot.
     if (this.marchLoop) {
@@ -876,13 +970,13 @@ export class PieceView {
     this.idleLooping = true;
   }
 
-  private playOneShot(name: "attack" | "death"): number {
+  private playOneShot(name: "attack" | "death" | "kill"): number {
     const action = this.actions.get(name);
     if (!action || !this.mixer) return 0;
     const clip = action.getClip();
     // A clip may carry its own playing length (a double strike needs longer).
     const own = (clip.userData as { seconds?: number }).seconds;
-    const target = name==="attack" && !this.majestic && this.visual.getObjectByName("StaffFocus") ? 1.28 : oneShotSeconds(this.kind, name);
+    const target = name==="attack" && !this.majestic && this.visual.getObjectByName("StaffFocus") ? 1.28 : oneShotSeconds(this.kind, name === "death" ? "death" : "attack");
     const timeScale = own ? clip.duration / own : THREE.MathUtils.clamp(
       clip.duration / target,
       this.majestic ? 0.45 : 0.75,
@@ -920,6 +1014,24 @@ export class PieceView {
     const own = this.actions.get("attack")?.getClip().userData as { impact?: number; hits?: number[] } | undefined;
     const impact = own?.impact ?? (this.majestic ? 0.56 : 0.42);
     return { duration, impact: duration * impact, hits: own?.hits?.map((h) => h * duration) };
+  }
+
+  /** A clip's authored userData (timings, reach), without playing it; null when the rig lacks the clip. */
+  clipData(name: ClipName): Record<string, unknown> | null {
+    return (this.actions.get(name)?.getClip().userData as Record<string, unknown> | undefined) ?? null;
+  }
+
+  /**
+   * Starts a dinosaur's `kill` combo (dinoKills.ts). Returns its playing length,
+   * `scale` (playing seconds per clip second, to convert the clip's userData
+   * times) and that userData; null when the rig has no such clip.
+   */
+  playKill(): { duration: number; scale: number; data: Record<string, unknown>; clip: THREE.AnimationClip } | null {
+    const clip = this.actions.get("kill")?.getClip();
+    if (!clip) return null;
+    const duration = this.playOneShot("kill");
+    if (duration <= 0) return null;
+    return { duration, scale: duration / Math.max(1e-6, clip.duration), data: clip.userData as Record<string, unknown>, clip };
   }
 
   /**
@@ -1004,6 +1116,17 @@ export class PieceView {
   /** White-hot red flash across the figure at the moment a blow connects. */
   takeHit(strength = 1): void {
     this.hit = strength;
+  }
+
+  /**
+   * The dinosaur bruise: darken and redden the hide in proportion to the
+   * fading hit, or to the condemned / check pulse (`alarmPulse`).
+   */
+  private bruise(alarmPulse = 0): void {
+    if (this.bruiseBase.size === 0) return;
+    const h = THREE.MathUtils.clamp(Math.max(this.hit, alarmPulse * 0.75), 0, 1);
+    bruiseTint.setRGB(1, 1, 1).lerp(BRUISE, h);
+    for (const [material, base] of this.bruiseBase) material.color.copy(base).multiply(bruiseTint);
   }
 
   /**
@@ -1186,6 +1309,8 @@ export class PieceView {
       this.runtime.position.y += (0 - this.runtime.position.y) * Math.min(1, delta * 9);
     } else if (this.mixer) {
       this.mixer.update(delta);
+      this.spring?.update(delta);
+      if (this.roar) this.updateRoar(delta);
       if (this.rootBone && this.lockRootMotion) {
         // Keep the figure planted on its square; clips carry their own steps.
         this.rootBone.position.x = this.rootRest.x;
@@ -1206,15 +1331,17 @@ export class PieceView {
 
     const target = this.selected ? 0.5 : this.hovered ? 0.32 : 0;
     const alarmPulse = this.alarm > 0 ? (Math.sin(elapsed * 7) * 0.5 + 0.5) * this.alarm : 0;
-    const hitGlow = this.hit * this.hit * 2.6;
+    const bruised = this.bruiseBase.size > 0;
+    const hitGlow = this.hit * this.hit * (bruised ? 0.3 : 2.6);
+    if (bruised) this.bruise(alarmPulse);
     for (const material of this.materials) {
       // Self-lit props (staff flames, crystals, orbs) keep their own glow;
       // basic materials have no emissive slot at all.
       if (!material.emissive || material.userData.ownGlow) continue;
-      const value = this.baseEmissive + target * 0.9 + alarmPulse * 1.5 + hitGlow;
+      const value = this.baseEmissive + target * 0.9 + alarmPulse * (bruised ? 0.35 : 1.5) + hitGlow;
       material.emissiveIntensity += (value - material.emissiveIntensity) * Math.min(1, delta * 8);
-      if (this.hit > 0.02) material.emissive.setHex(0xff3418);
-      else if (this.alarm > 0) material.emissive.setHex(0xff2a1a);
+      if (this.hit > 0.02) material.emissive.setHex(bruised ? BRUISE_GLOW : 0xff3418);
+      else if (this.alarm > 0) material.emissive.setHex(bruised ? BRUISE_GLOW : 0xff2a1a);
       else material.emissive.setHex(this.color === "w" ? 0x2a4d94 : 0x711a12);
     }
     if (this.arms) {
@@ -1243,13 +1370,16 @@ export class PieceView {
    */
   private updateSlain(delta: number): void {
     if (!this.flat) this.mixer?.update(delta);
+    if (!this.flat) this.spring?.update(delta);
     this.updateToken(delta, 0);
-    const hitGlow = this.hit * this.hit * 3;
+    const bruised = this.bruiseBase.size > 0;
+    const hitGlow = this.hit * this.hit * (bruised ? 0.3 : 3);
+    if (bruised) this.bruise();
     for (const material of this.materials) {
       if (!material.emissive || material.userData.ownGlow) continue;
       const value = this.baseEmissive + hitGlow;
       material.emissiveIntensity += (value - material.emissiveIntensity) * Math.min(1, delta * 10);
-      material.emissive.setHex(this.hit > 0.02 ? 0xff3418 : this.color === "w" ? 0x2a4d94 : 0x711a12);
+      material.emissive.setHex(this.hit > 0.02 ? (bruised ? BRUISE_GLOW : 0xff3418) : this.color === "w" ? 0x2a4d94 : 0x711a12);
     }
     if (this.arms) {
       this.arms.materials.forEach((material, index) => {
@@ -1262,6 +1392,9 @@ export class PieceView {
   }
 
   dispose(): void {
+    this.spring?.dispose();
+    this.spring = null;
+    this.roar = null;
     if (this.mixer) {
       this.mixer.stopAllAction();
       this.mixer.uncacheRoot(this.mixer.getRoot() as THREE.Object3D);
@@ -1313,11 +1446,13 @@ function applyFactionLook(
   ownLivery: boolean,
 ): void {
   if (material.userData.portrait) return;
+  // Sculpted dinosaur models carry their own side tint (dinoModels.ts).
+  if (material.userData.ownTint) return;
   // Unlit glows (MeshBasicMaterial: the king's orbs, hand fire) have no
   // emissive uniform; giving them an emissive colour broke every frame
   // ("refreshUniformsCommon ... reading 'value'").
   if (!("emissive" in material)) return;
-  if (ownLivery && material.vertexColors && (!material.map || material.map instanceof THREE.DataTexture)) return;
+  if (ownLivery && material.vertexColors && (material.userData.naturalHide || !material.map || material.map instanceof THREE.DataTexture)) return;
   if (ownLivery && material.map) {
     // The sculpt was painted for this army — feathers, jade and gold would be
     // destroyed by a flat tint, so only the surface response is touched.
@@ -1594,8 +1729,12 @@ export class PieceFactory {
     let template = this.fantasyTemplates.get(key);
     if (!template) {
       // Heavy bakes replay from the persistent figure cache when this build made them before.
-      const {scene, clips} = withFigureCache(army, color, kind, () => figure(army, color, kind));
-      template = this.normalize(scene, kind, clips, true);
+      const built = withFigureCache(army, color, kind, () => figure(army, color, kind));
+      // The dinosaur king, queen and knight are sculpted models once loaded (dinoModels.ts).
+      const {scene, clips} = (army === "dinosaurs" && dinoModelFigure(color, kind, built)) || built;
+      // A dinosaur stands on the middle of its feet, not of its head-to-tail box (dinoAnchor.ts).
+      const anchor = army === "dinosaurs" ? dinoGroundAnchor(scene, kind === "r", clips.idle) : null;
+      template = this.normalize(scene, kind, clips, true, anchor);
       this.fantasyTemplates.set(key, template);
     }
     return template;
@@ -1660,6 +1799,7 @@ export class PieceFactory {
    */
   async prepareArmies(lineup: Lineup, onProgress?: (loaded: number, total: number) => void): Promise<void> {
     await loadFigureCache((["w", "b"] as const).map((side) => ({ army: lineup[side], side })));
+    if (lineup.w === "dinosaurs" || lineup.b === "dinosaurs") await preloadDinoModels();
     const kinds: PieceKind[] = ["k", "q", "r", "b", "n", "p"];
     const jobs = (["w", "b"] as const).flatMap((color) => kinds.map((kind) => ({ color, kind })));
     let done = 0;
@@ -1890,19 +2030,22 @@ export class PieceFactory {
     kind: PieceKind,
     clips: PieceClips,
     ownLivery: boolean,
+    /** Ground point (figure space) to put on the square instead of the bounds' centre in x/z. */
+    anchor: THREE.Vector3 | null = null,
   ): Template {
     const box = measureModel(scene);
     const size = new THREE.Vector3();
     box.getSize(size);
     const height = Math.max(0.0001, size.y);
     const scale =
-      (PIECE_HEIGHT[kind] *
+      (scene.userData.boardHeight ?? PIECE_HEIGHT[kind] *
         (scene.userData.integratedEquipment ? FANTASY_SCALE : 1) *
         (scene.userData.heightScale ?? 1)) /
       height;
 
     const centre = new THREE.Vector3();
     box.getCenter(centre);
+    if (anchor) centre.set(anchor.x, centre.y, anchor.z);
     const offset = new THREE.Vector3(-centre.x * scale, -box.min.y * scale, -centre.z * scale);
 
     let skinned = false;
@@ -1925,6 +2068,7 @@ export class PieceFactory {
 
     // Skinned meshes must never share a skeleton between instances.
     const model = template.skinned ? SkeletonUtils.clone(template.scene) : template.scene.clone(true);
+    if (template.skinned) shareClonedSkeletons(template.scene, model);
     model.scale.setScalar(template.scale);
     model.position.copy(template.offset);
 
@@ -1946,6 +2090,7 @@ export class PieceFactory {
     this.clipListener = null;
     this.clipJobs.clear();
     this.clipSources.clear();
+    releaseDinoModels();
     for (const template of [...this.templates.values(), ...this.fantasyTemplates.values()]) {
       template.scene.traverse((node) => {
         const mesh = node as THREE.Mesh;

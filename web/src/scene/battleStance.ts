@@ -35,6 +35,7 @@ const WIND_UP: Record<Army, number> = {
   robots: 0.45,
   wizards: 0.35,
   monsters: 0,
+  dinosaurs: 0,
 };
 
 /** Ranks whose wind-up doesn't read as a threat on its own. */

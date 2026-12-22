@@ -51,12 +51,15 @@ import type { PieceKind, Faction } from "../core/types";
 import "./skinnedBounds";
 import { cachedStep } from "./figureCache";
 
+import { dinosaurFigure } from "./dinosaurs";
+
 export function figure(
   army: Army,
   side: Faction,
   rank: PieceKind,
   repaint?: () => void,
 ) {
+  if (army === "dinosaurs") return dinosaurFigure(side, rank);
   const scene = new T.Group();
   const knight = army === "templars";
   scene.userData.integratedEquipment = true;

@@ -526,6 +526,8 @@ export async function finishArmyDeath(piece:PieceView, army:Army, tweens:TweenMa
         piece.runtime.position.y=.05*Math.sin(Math.PI*pull)-WIZARD_DROP*pull;
         piece.visual.scale.set(1-.88*pull,1-.44*pull,1-.88*pull);
         piece.setDissolve(ramp(t,.66,.98));
+      } else if(army==="dinosaurs"){
+        piece.setDissolve(ramp(t,.1,.94));
       } else if(army==="templars"){
         // The flesh rots away to the bones (templarDust.ts).
         piece.setDissolve(ramp(t,...FLESH_DISSOLVE));

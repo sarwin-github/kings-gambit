@@ -33,7 +33,30 @@ const { chromium } = require("playwright");
         model.scale.setScalar(1.83/(bounds.max.y-bounds.min.y));
         model.position.y=-.115-bounds.min.y*model.scale.y;
         model.rotation.y=side==="w"?.38:-.38;
+        if (army === "dinosaurs") {
+          model.rotation.y = side === "w" ? 1.13 : -1.13;
+          model.scale.setScalar(1);
+          model.position.set(0,0,0);
+          const box = new T.Box3().setFromObject(model,true);
+          const size = box.getSize(new T.Vector3());
+          const scale = 1.8 / Math.max(size.x,size.y);
+          model.scale.setScalar(scale);
+          model.position.copy(box.getCenter(new T.Vector3())).multiplyScalar(-scale);
+          model.position.y += .8;
+        }
         scene.add(model);
+        if (army === "dinosaurs") {
+          const texture = model.getObjectByName("Livery").material.map;
+          await new Promise((resolve,reject) => {
+            const start = performance.now();
+            function check(){
+              if (!texture || texture.image?.complete) resolve();
+              else if (performance.now()-start>10000) reject(Error("Missing hide texture"));
+              else requestAnimationFrame(check);
+            }
+            check();
+          });
+        }
         const elapsed = Math.round(performance.now()-start);
         await new Promise(resolve=>setTimeout(resolve,260));
         renderer.render(scene,camera);
@@ -51,7 +74,7 @@ const { chromium } = require("playwright");
       return Object.keys((await import("/src/core/armies.ts")).armies);
     });
     fs.mkdirSync("public/gallery",{recursive:true});
-    for (const army of armies) for (const rank of "kqbnrp") for (const side of ["w","b"]) {
+    for (const army of armies.filter(id => !process.argv[2] || id === process.argv[2])) for (const rank of "kqbnrp") for (const side of ["w","b"]) {
       const name=army+"-"+side+"-"+rank;
       const {data,elapsed}=await p.evaluate(args=>window.renderFigure(...args),[army,side,rank]);
       const bytes=Buffer.from(data,"base64");

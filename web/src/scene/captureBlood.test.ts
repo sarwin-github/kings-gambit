@@ -65,3 +65,19 @@ it("bleeds per army and settles to no per-frame work once dry", () => {
   expect(new Color().copy(stain.material.color).getHSL({ h: 0, s: 0, l: 0 }).l).toBeLessThan(red.getHSL({ h: 0, s: 0, l: 0 }).l + 0.05);
   blood.dispose();
 });
+
+it("gives dinosaurs a dark arterial red with no blue, and leaves the others' blood alone", () => {
+  const blood = new CaptureBlood();
+  const pool = () => blood.group.children.find((c) => c.visible && c.name === "blood pool" && c.position.x < 1) as Mesh<never, MeshStandardMaterial>;
+  blood.hit(new Vector3(0, 0, 0), new Vector3(0, 0, 1), "dinosaurs", 60);
+  blood.update(1);
+  const dino = pool().material.color.clone();
+  // Red well above green, and the blue below green: never toward purple.
+  expect(dino.r).toBeGreaterThan(dino.g * 3);
+  expect(dino.b).toBeLessThan(dino.g);
+  blood.clear();
+  blood.hit(new Vector3(0, 0, 0), new Vector3(0, 0, 1), "templars", 60);
+  blood.update(1);
+  expect(pool().material.color.equals(dino)).toBe(false);
+  blood.dispose();
+});

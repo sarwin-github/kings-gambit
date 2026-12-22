@@ -23,6 +23,7 @@ import { deathDetails, clearDeath } from "./armyDeath";
 import { ImpactKit } from "./impactFx";
 import { hurlFireball } from "./fireballFx";
 import { rehearseSteed } from "./templarSteed";
+import { robotVolley } from "./robotVolley";
 
 /**
  * Plays every battle effect once, off screen, so its shader programs can be
@@ -81,7 +82,7 @@ export async function rehearseEffects(options: {
   scene.updateMatrixWorld(true);
 
   const plays: Array<() => unknown> = [
-    ...(["robots", "monsters", "wizards", "templars"] as const).map(army => async () => {
+    ...(["robots", "monsters", "wizards", "templars", "dinosaurs"] as const).map(army => async () => {
       const root = new T.Group();
       scene.add(root);
       const textures = deathDetails(root, army, []);
@@ -119,6 +120,8 @@ export async function rehearseEffects(options: {
     () => spikeWalls({ scene, tweens, fx, ground: at.clone(), across: blow.clone(), slamAt: 0.7, gore: 0x5f7d1c,
       particles: options.particles }),
     () => handSpears(scene, tweens, fx, { figure, target: () => body.clone(), impact: 0.4, hooks }),
+    // A robot victim's tracer burst when it fights back against a dinosaur (dinoKills.ts).
+    () => robotVolley(scene, tweens, fx, "p", figure, from.clone().setY(floor + 1), body.clone(), () => undefined),
     // The Templar knight's war-horse: coat, hair, cloth, leather and iron through its reveal rim.
     () => rehearseSteed(scene, tweens),
     () => {

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { armies, type Army, type Lineup } from "../core/armies";
+import { armies, dinosaurSpecies, type Army, type Lineup } from "../core/armies";
 import "./armyPicker.css";
 
 import type { PieceKind } from "../core/types";
@@ -80,7 +80,7 @@ export function ArmyPicker({
                     onClick={() => setChoice({ ...choice, [side]: id })}
                   >
                     <strong>{army.name}</strong>
-                    <small>{army.attack}</small>
+                    <small>{id === "dinosaurs" ? dinosaurSpecies[rank] : army.attack}</small>
                   </button>
                 );
               })}

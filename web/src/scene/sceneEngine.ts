@@ -56,7 +56,10 @@ import { rng } from "../core/rng";
 import { Ease, type Easing, TweenManager, wait } from "./tween";
 import { keepShaderPrograms } from "./shaderCache";
 import { finishArmyDeath } from "./armyDeath";
+import { disposeDinoSkin } from "./dinoSkin";
+import { disposeDinoDetail } from "./dinoDetail";
 import { rehearseEffects } from "./effectRehearsal";
+import { playDinoKill, type DinoStage } from "./dinoKills";
 import { TemplarStable } from "./templarSteed";
 
 /**
@@ -1671,7 +1674,8 @@ export class SceneEngine {
         // thing tests drive, while the awaited cinematic below is the visual
         // performance of those same windows. The machine is fed the RESOLVED
         // chess move, never the animation state.
-        const spec = specForCapture(event, this.ply - 1);
+        // A dinosaur's victim fights back first (dinoKills.ts): a longer beat.
+        const spec = specForCapture(event, this.ply - 1, { fightBack: this.lineup?.[piece.color] === "dinosaurs" });
         this.beat?.abort();
         const beat = spec
           ? new CaptureMachine(spec, this.beatLedger, {
@@ -1872,7 +1876,7 @@ export class SceneEngine {
     // Longer moves take more steps rather than a faster slide.
     const tiles = Math.max(0.6, distance / TILE);
     const armored = onFoot && !arc && this.lineup?.[piece.color] === "templars";
-    const steps = armored
+    let steps = armored
       ? Math.max(1, Math.round(distance / (piece.displayedHeight * .37)))
       : Math.max(2, Math.round(tiles * gait.stepsPerTile * (arc ? 0.8 : 1)));
     const cadence = gait.cadence * hurry * (arc ? 1.5 : 1);
@@ -1881,6 +1885,10 @@ export class SceneEngine {
       : Math.min(0.72, 0.24 + distance * 0.055) / hurry;
     const trails = settings.captureParticles >= 34 && distance > TILE * 0.6;
     if (arc) return this.leap(piece, from, to, time, onFoot ? clip : null, hurry, trails, ride);
+    // A walk that declares its own step length (the dinosaur rook) takes more,
+    // shorter steps in the same time, at most 6 a second, so its feet stay planted.
+    const own = onFoot ? piece.marchStepLength(clip) : null;
+    if (own) steps = Math.max(steps, Math.min(Math.round(distance / own), Math.round(time * 6)));
 
     // The realised cadence, after the clamp — this is what the legs must match.
     const stepRate = steps / time;
@@ -2208,6 +2216,31 @@ export class SceneEngine {
       (army === "monsters" && piece.kind !== "p" && piece.kind !== "q");
   }
 
+  /** What dinoKills.ts stages a dinosaur capture with; `live` goes false the moment this beat is cut short. */
+  private dinoStage(): DinoStage {
+    const generation = this.boardGeneration;
+    const beat = this.beat;
+    return {
+      scene: this.scene, tweens: this.tweens, effects: this.effects, shake: this.shake, hooks: this.poseHooks,
+      camera: this.camera, particles: QUALITY_SETTINGS[this.preset].captureParticles,
+      armyOf: (piece) => this.lineup?.[piece.color],
+      live: () => !this.disposed && !this.tactical && generation === this.boardGeneration && this.beat === beat,
+      disposed: () => this.disposed,
+      glide: (piece, from, to, arc, hurry) => this.glide(piece, from, to, arc, hurry),
+      threaten: (target, at, expected) => this.threaten(target, at, expected),
+      freeze: (seconds) => this.impact.freeze(seconds),
+      bleed: (at, blow, army) => this.blood.hit(at, blow, army, QUALITY_SETTINGS[this.preset].captureParticles),
+      slay: (target, blow) => this.slay(target, blow),
+      banish: (target, blow) => this.banish(target, blow),
+      pan: (at) => this.stereoPan(at),
+      ensureClip: async (piece, name) => {
+        if (piece.hasClip(name) || !piece.hasAnimations) return;
+        await Promise.race([this.factory.ensureClip(piece.color, piece.kind, name), wait(1.2)]);
+      },
+      fireball: (caster, target) => this.throwFireball(caster, target, { size: 0.34, leader: true }),
+    };
+  }
+
   /**
    * `home`: where the attacker finishes. A capture ends on the victim's square
    * (the default, `to`); the checkmate finale's executioner walks back to its own.
@@ -2220,6 +2253,9 @@ export class SceneEngine {
     strikeSquare: SquareId,
     home?: THREE.Vector3,
   ): Promise<void> {
+    // Dinosaurs stage their own kills (dinoKills.ts); the finale's king has already fought back.
+    if (this.lineup?.[attacker.color] === "dinosaurs")
+      return playDinoKill(this.dinoStage(), { attacker, victim, from, to, strikeSquare, home, fightBack: !home });
     const profile = STRIKES[attacker.kind];
     const settings = QUALITY_SETTINGS[this.preset];
     const direction = to.clone().sub(from).normalize();
@@ -2427,7 +2463,12 @@ export class SceneEngine {
 
     // The defender goes down while the attacker finishes following through.
     const recovery = strike ? Math.min(0.45, Math.max(0, strike.duration - strike.impact)) : 0.18;
-    await Promise.all([this.slay(victim, blow), wait(recovery)]);
+    const wizardFall = this.lineup?.[victim.color] === "wizards" && !this.tactical && victim.hasAnimations;
+    // The attacker can recover during the portal opening. Waiting for the
+    // weapon here would delay the first heave differently for each attacker.
+    const fall = this.slay(victim, blow);
+    if (wizardFall) await fall;
+    else await Promise.all([fall, wait(recovery)]);
 
     void this.tweens.to({
       duration: 0.45,
@@ -2444,7 +2485,7 @@ export class SceneEngine {
     if (fallen) await fallen;
     const advance = async () => {
       if (!fallen && this.lineup?.[victim.color] && !this.tactical && victim.hasAnimations)
-        await wait(.82);
+        await wait(wizardFall ? 1.37 : .82);
       if (!this.disposed && attacker.container.parent)
         await this.glide(attacker, standoff, home ?? to, false, 1.5);
     };
@@ -3078,7 +3119,10 @@ export class SceneEngine {
     this.cryOut(victim, chest);
     const army = this.lineup?.[victim.color];
     if (army && !this.tactical && victim.hasAnimations) {
-      const duration = victim.playDeath(rate);
+      // updateSlain keeps the skeleton playing while the hands follow its
+      // bones. Give the hit a short lead, then open the pit during the kneel.
+      const clip = victim.playDeath(army === "wizards" ? rate * 1.25 : rate);
+      const duration = army === "wizards" ? Math.min(.14, clip) : clip;
       if (army === "robots") this.effects.spawnBurst(chest, 0xffac46, 16,
         { speed: 1.24, radius: .035, gravity: 3, life: .25, size: .048 });
       await this.tweens.to({duration, easing: Ease.linear, onUpdate: t => {
@@ -3933,7 +3977,7 @@ export class SceneEngine {
     const forward = enemy.clone().sub(origin).normalize();
     const target = enemy.clone().setY(BOARD_TOP + checker.displayedHeight * .56);
     const heart = origin.clone().setY(BOARD_TOP + king.displayedHeight * .54);
-    const accent = { templars: 0xffc870, wizards: 0xffefa0, robots: 0x68eaff, monsters: 0xe14939 }[army];
+    const accent = { templars: 0xffc870, wizards: 0xffefa0, robots: 0x68eaff, monsters: 0xe14939, dinosaurs: armies.dinosaurs.flame }[army];
     const wave = (at: THREE.Vector3, radius: number) => spawnGroundWave(this.scene, this.tweens, at,
       { color: accent, radius, height: BOARD_TOP + .035, life: .52 });
     const recoil = (piece: PieceView, amount: number, duration: number) => this.tweens.to({
@@ -3974,6 +4018,10 @@ export class SceneEngine {
         void spawnSlash(this.scene, this.tweens, heart.clone().lerp(target,.43),
           { color: accent, size: 1.38, tilt: -.74, life: .32 });
         if (distance > 1.6) await fallingSword(this.scene,this.tweens,this.effects,enemy,king.color==="w",.4);
+      } else if (army === "dinosaurs") {
+        await hold(release);
+        if (!live()) return;
+        await wave(enemy, 1.1);
       } else if (army === "monsters") {
         await spikeWalls({ scene:this.scene, tweens:this.tweens, fx:this.effects,
           ground:enemy, across:forward, slamAt:release, hold:.14, particles:18,
@@ -5079,6 +5127,8 @@ export class SceneEngine {
     // Shared surface-detail maps are module-cached across the scene, so
     // they are not owned by any one subsystem's disposable list.
     disposeSurfaces();
+    disposeDinoSkin();
+    disposeDinoDetail();
     this.disposed = true;
     this.running = false;
     cancelAnimationFrame(this.frameId);

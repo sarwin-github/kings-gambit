@@ -1,11 +1,14 @@
 // Dev-only inspection page for the procedural army figures: /figure-lab.html
 //   ?army=templars&rank=k   close-up of one figure (otherwise a grid of all)
-//   &clip=idle|walk|attack|death  &t=0.4 (freeze at time)  &yaw=0.6  &zoom=1
+//   &clip=idle|walk|attack|death|roar|kill  &t=0.4 (freeze at time)  &yaw=0.6  &zoom=1
+//   With clip=idle (the default) the dinosaur king and queen roar at random times, as on the board.
 import * as T from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { figure } from "./scene/armyFigures";
+import { dinoModelFigure, preloadDinoModels } from "./scene/dinoModels";
 import { armies, type Army } from "./core/armies";
+import { ROAR_FADE_S, RoarScheduler } from "./scene/roarScheduler";
 import type { PieceKind, Faction } from "./core/types";
 
 const q = new URLSearchParams(location.search);
@@ -43,14 +46,19 @@ const camera = new T.PerspectiveCamera(30, innerWidth / innerHeight, 0.01, 100);
 Object.assign((window as unknown as { __lab: object }).__lab, { camera, T });
 const controls = new OrbitControls(camera, renderer.domElement);
 const mixers: T.AnimationMixer[] = [];
+// The royal dinosaurs roar over their idle at random times, as on the board (PieceView.updateRoar).
+const roarers: { scheduler: RoarScheduler; idle: T.AnimationAction; roar: T.AnimationAction }[] = [];
 
 const partsMode = q.get("parts");
 const armiesShown = partsMode ? [] : one ? [one] : armyList;
 const ranksShown = onlyRank ? [onlyRank] : ranks;
 if (partsMode) showParts(partsMode);
+// The dinosaur king, queen and knight are sculpted models when their files load (scene/dinoModels).
+void (armiesShown.includes("dinosaurs") ? preloadDinoModels(ranksShown) : Promise.resolve()).then(() => {
 armiesShown.forEach((army, row) => {
   ranksShown.forEach((rank, col) => {
-    const { scene: fig, clips } = figure(army, side, rank);
+    const built = figure(army, side, rank);
+    const { scene: fig, clips } = (army === "dinosaurs" && q.get("procedural") === null && dinoModelFigure(side, rank, built)) || built;
     fig.position.set((col - (ranksShown.length - 1) / 2) * 0.9, 0, (row - (armiesShown.length - 1) / 2) * 1.3);
     fig.rotation.y = Number(q.get("yaw") ?? 0);
     fig.traverse((o) => { if ((o as T.Mesh).isMesh) { o.castShadow = true; o.frustumCulled = false; } });
@@ -59,10 +67,14 @@ armiesShown.forEach((army, row) => {
     if (clip) {
       const mixer = new T.AnimationMixer(fig);
       const action = mixer.clipAction(clip);
-      if (clipName === "attack" || clipName === "death") { action.setLoop(T.LoopOnce, 1); action.clampWhenFinished = true; }
+      if (clipName === "attack" || clipName === "death" || clipName === "kill") { action.setLoop(T.LoopOnce, 1); action.clampWhenFinished = true; }
       action.play();
       if (freezeAt !== null) { mixer.setTime(freezeAt * clip.duration); action.paused = true; }
       mixers.push(mixer);
+      const roarClip = (clips as Record<string, T.AnimationClip>).roar;
+      if (clipName === "idle" && freezeAt === null && roarClip) {
+        roarers.push({ scheduler: new RoarScheduler(roarClip.duration), idle: action, roar: mixer.clipAction(roarClip) });
+      }
     }
   });
 });
@@ -80,6 +92,7 @@ camera.position.set(controls.target.x + Number(q.get("cx") ?? 0), controls.targe
 controls.update();
 (document.getElementById("hud") as HTMLElement).textContent =
   `${armiesShown.join(", ")} · ${ranksShown.join(" ")} · clip=${clipName}`;
+});
 
 addEventListener("resize", () => {
   renderer.setSize(innerWidth, innerHeight);
@@ -89,6 +102,21 @@ addEventListener("resize", () => {
 const clock = new T.Clock();
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
+  for (const r of roarers) {
+    const event = r.scheduler.tick(dt, true, r.roar.isRunning());
+    if (event === "start") {
+      r.roar.reset();
+      r.roar.setLoop(T.LoopOnce, 1);
+      r.roar.clampWhenFinished = true;
+      r.roar.setEffectiveTimeScale(1);
+      r.roar.setEffectiveWeight(1);
+      r.roar.fadeIn(ROAR_FADE_S).play();
+      r.idle.fadeOut(ROAR_FADE_S);
+    } else if (event === "end") {
+      r.roar.fadeOut(ROAR_FADE_S);
+      r.idle.reset().fadeIn(ROAR_FADE_S).play();
+    }
+  }
   if (freezeAt === null) for (const m of mixers) m.update(dt);
   renderer.render(scene, camera);
 });

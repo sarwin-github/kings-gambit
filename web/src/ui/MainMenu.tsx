@@ -6,6 +6,7 @@ import { DIFFICULTIES, type DemoOptions, type Difficulty, type Faction } from ".
 import { ArmyPicker } from "./ArmyPicker";
 import { initialLineup, type Lineup } from "../core/armies";
 import { Crest } from "./Heraldry";
+import { Credits } from "./Credits";
 
 export interface MatchConfig {
   armies?: Lineup | null;
@@ -303,6 +304,7 @@ export function MainMenu({ period, onStart, onPlayOnline, onOpenSettings, attrac
       <p className="mc-menu-hint mt-5 shrink-0 text-[0.68rem] tracking-[0.2em] text-[#7d6f57]">
         DRAG A PIECE TO MOVE · DRAG EMPTY SPACE TO ORBIT · SCROLL TO ZOOM
       </p>
+      <Credits />
     </div>
   );
 }

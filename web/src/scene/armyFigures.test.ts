@@ -53,7 +53,15 @@ describe.each(Object.keys(armies) as Army[])("%s figures", (army) => {
         if (winged) expect(body.skeleton.bones.map(b => b.name)).toEqual(expect.arrayContaining(["WingL", "WingR"]));
         const mantle = army === "templars" && (rank === "p" || rank === "r" || rank === "n");
         const grip = army === "templars" && ["p", "q", "k"].includes(rank);
-        const baseCount = winged ? 17 : mantle ? 16 : army === "monsters" ? 15 : 13;
+        if (army === "dinosaurs") {
+          const bounds = new Box3().setFromObject(scene, true);
+          expect(bounds.min.y).toBeCloseTo(0, 2);
+          expect(bounds.max.z - bounds.min.z).toBeLessThan(1.08);
+          expect(scene.getObjectByName("Jaw")?.parent?.name).toBe("Head");
+          expect(clips.attack.tracks.some(t => t.name === "Jaw.rotation[x]")).toBe(true);
+          expect(body.geometry.getAttribute("color").array.every(Number.isFinite)).toBe(true);
+        }
+        const baseCount = army === "dinosaurs" ? 29 : winged ? 17 : mantle ? 16 : army === "monsters" ? 15 : 13;
         expect(body.skeleton.bones).toHaveLength(baseCount + Number(grip));
         expect(!!scene.getObjectByName("ElbowGrip")).toBe(grip);
         expect(clips.death.tracks.some(t => t.name === "ElbowGrip.quaternion")).toBe(grip && rank !== "q");
@@ -64,8 +72,10 @@ describe.each(Object.keys(armies) as Army[])("%s figures", (army) => {
         }
         const kneels = army === "templars" || army === "wizards";
         const hip = clips.death.tracks.find(t => t.name === "Hips.position[y]")!;
-        expect(hip.values[hip.values.length - 1]).toBeLessThan(kneels ? -.12 : -.05);
-        expect(clips.death.duration).toBeCloseTo(kneels ? 1.14 : .32);
+        // A dinosaur's death drop scales with its hip height, and the crouched pawn's hip is low;
+        // the ground clamp (dinoGroundClamp) then raises it until the flank rests on the board.
+        expect(hip.values[hip.values.length - 1]).toBeLessThan(kneels ? -.12 : army === "dinosaurs" ? -.01 : -.05);
+        expect(clips.death.duration).toBeCloseTo(kneels ? 1.14 : army === 'dinosaurs' ? .68 : .32);
         if (mantle) {
           const cape = scene.getObjectByName("Livery-cape") as SkinnedMesh;
           expect(cape.skeleton).toBe(body.skeleton);
@@ -87,11 +97,11 @@ describe.each(Object.keys(armies) as Army[])("%s figures", (army) => {
           expect(clips.attack.tracks.some((track) => track.name === "Head.rotation[x]")).toBe(true);
         }
         const knee = clips.walk.tracks.find(
-          (track) => track.name === "KneeR.rotation[x]",
+          (track) => track.name === (army === "dinosaurs" ? "ShinR" : "KneeR") + ".rotation[x]",
         )!;
         expect(Math.max(...knee.values)).toBeGreaterThan(0.05);
         const mixer = new AnimationMixer(scene);
-        const arm = scene.getObjectByName("ArmL")!;
+        const arm = scene.getObjectByName(army === "dinosaurs" ? "UpperArmL" : "ArmL")!;
         for (const clip of Object.values(clips)) {
           expect(clip.validate()).toBe(true);
           const action = mixer.clipAction(clip);

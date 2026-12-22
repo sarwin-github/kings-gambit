@@ -43,6 +43,13 @@ interface Palette {
   dry: number;
   /** Seconds until fully dried (oil barely does). */
   dryBy: number;
+  /** How strongly the wet film mirrors the sky (default 1). */
+  env?: number;
+  /**
+   * Draw the stain after the figures' additive team glow (renderOrder 3), so
+   * the white side's blue disc doesn't turn the pool purple under the killer.
+   */
+  overGlow?: boolean;
 }
 
 const PALETTE: Record<Fluid, Palette> = {
@@ -50,6 +57,18 @@ const PALETTE: Record<Fluid, Palette> = {
   ichor: { fresh: 0x2b300e, deep: 0.42, dried: 0x211f0e, drop: 0x1c2207, wet: 0.08, dry: 0.5, dryBy: 20 },
   oil: { fresh: 0x4a3414, deep: 0.16, dried: 0x1d160c, drop: 0x0d0a07, wet: 0.03, dry: 0.16, dryBy: 40 },
 };
+
+/**
+ * Dinosaur blood: a dark arterial red leaning to orange, with no blue in it,
+ * and a less mirror-like wet film, so the board's grading and the sky in the
+ * gloss don't push the pool to purple.
+ */
+const DINO_BLOOD: Palette = { fresh: 0x8c1c06, deep: 0.5, dried: 0x421807, drop: 0x5c1003, wet: 0.34, dry: 0.66, dryBy: 18, env: 0.4, overGlow: true };
+
+/** The colours one army's stain is drawn with. */
+function paletteFor(army?: Army): Palette {
+  return army === "dinosaurs" ? DINO_BLOOD : PALETTE[fluidFor(army)];
+}
 
 const random = rng.fork("effects:blood");
 const LIMIT = 6;
@@ -353,6 +372,8 @@ interface Mark {
   floor: number;
   size: number;
   fluid: Fluid;
+  /** The colours this stain is drawn with (`paletteFor`). */
+  look: Palette;
   fade: number;
   /** Nothing left to animate on this mark. */
   settled: boolean;
@@ -405,7 +426,7 @@ export class CaptureBlood {
         position: new THREE.Vector3(), velocity: new THREE.Vector3(),
         size: 0, landed: true, yaw: 0, splash: 1, shade: 1,
       })),
-      count: 0, age: -1, x: 0, z: 0, floor: 0, size: 1, fluid: "blood" as Fluid, fade: 0, settled: true,
+      count: 0, age: -1, x: 0, z: 0, floor: 0, size: 1, fluid: "blood" as Fluid, look: PALETTE.blood, fade: 0, settled: true,
       slot: m,
     }));
     this.group.add(this.spray, ...this.marks.flatMap((m) => [m.pool.mesh, m.spatter.mesh]));
@@ -427,6 +448,9 @@ export class CaptureBlood {
     mark.z = at.z;
     mark.floor = at.y;
     mark.fluid = fluidFor(army);
+    mark.look = paletteFor(army);
+    mark.spatter.mesh.renderOrder = mark.look.overGlow ? 3.5 : 1;
+    mark.pool.mesh.renderOrder = mark.look.overGlow ? 3.6 : 2;
     mark.fade = 1;
     mark.settled = false;
     // Every kill bleeds differently: mostly modest, now and then heavy.
@@ -489,7 +513,7 @@ export class CaptureBlood {
       mark.age += dt;
       mark.fade += (target - mark.fade) * Math.min(1, dt * 2.5);
       const airborne = this.animate(mark, dt);
-      mark.settled = airborne === 0 && mark.age > PALETTE[mark.fluid].dryBy + 1;
+      mark.settled = airborne === 0 && mark.age > mark.look.dryBy + 1;
     }
     if (busy) {
       this.spray.visible = true;
@@ -501,7 +525,7 @@ export class CaptureBlood {
   /** Poses one mark's stains and drops; returns how many drops are still in the air. */
   private animate(mark: Mark, dt: number) {
     const { smoothstep, lerp } = THREE.MathUtils;
-    const look = PALETTE[mark.fluid];
+    const look = mark.look;
     const age = mark.age;
     const dry = smoothstep(age, 2.5, look.dryBy);
     this.dried.setHex(look.dried);
@@ -520,6 +544,7 @@ export class CaptureBlood {
       stain.uniforms.uDry.value = dry;
       m.color.copy(this.tint);
       m.roughness = lerp(look.wet, look.dry, dry);
+      m.envMapIntensity = look.env ?? 1;
       m.normalScale.setScalar(lerp(1.1, 0.35, dry));
       m.opacity = lerp(0.97, 0.86, dry) * mark.fade;
     }

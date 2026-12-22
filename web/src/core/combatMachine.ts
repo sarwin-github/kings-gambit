@@ -147,8 +147,23 @@ export function moveIdOf(event: MoveEvent, ply: number): string {
   return `${ply}:${event.color}${event.kind}:${event.from}>${event.to}:${captured}:${event.san}`;
 }
 
-/** Builds the timing spec for a capture, from the resolved chess move. */
-export function specForCapture(event: MoveEvent, ply: number): CombatSpec | null {
+/**
+ * Extra visual tail, in seconds, of a capture whose victim fights back first
+ * (every capture a dinosaur makes: the victim's counter, the dinosaur's flinch
+ * and its longer combo; scene/dinoKills.ts). Measured worst case in the
+ * beatBudget test.
+ */
+export const FIGHT_BACK_TAIL = 3.4;
+
+/** No beat watchdog may run past this, so the controller's 12 s turn ceiling still fires second. */
+export const BEAT_CEILING = 10.8;
+
+/**
+ * Builds the timing spec for a capture, from the resolved chess move.
+ * `fightBack`: the victim strikes first (the attacker's army decides; the
+ * scene passes it), which lengthens the visual tail by FIGHT_BACK_TAIL.
+ */
+export function specForCapture(event: MoveEvent, ply: number, options: { fightBack?: boolean } = {}): CombatSpec | null {
   if (!event.capture) return null;
   const base = RANK_WINDOWS[event.kind];
   const ranged = RANGED_KINDS.includes(event.kind);
@@ -170,7 +185,7 @@ export function specForCapture(event: MoveEvent, ply: number): CombatSpec | null
     // melee 5047ms and ranged 8391ms, both of which completed normally.
     // Sized with headroom above those figures and kept below the controller's
     // 12s turn-loop ceiling so this remains the first line of defence.
-    budget: total * 2 + (ranged ? 6.6 : 4),
+    budget: Math.min(BEAT_CEILING, total * 2 + (ranged ? 6.6 : 4) + (options.fightBack ? FIGHT_BACK_TAIL : 0)),
   };
 }
 
