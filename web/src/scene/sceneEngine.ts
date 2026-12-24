@@ -4,7 +4,8 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 import type { GameController } from "../core/gameController";
 import type { Faction, GameSnapshot, MoveEvent, PieceKind, SquareId } from "../core/types";
-import { audio, type FootstepTimbre } from "../audio/audioManager";
+import { audio, type CueOptions, type FootstepTimbre } from "../audio/audioManager";
+import type { AttackCue } from "../audio/sfx";
 import type { ArenaTheme } from "./arena";
 import { ARENA_LOOKS, DEFAULT_ARENA } from "./arena";
 import { DEFAULT_ERA, ERAS, rosterCoverage, type EraId, assetBase } from "./eras";
@@ -27,7 +28,7 @@ import { meteorShower, METEOR_DURATION,poisonCut, fallingSword, holyLight, venom
 import { arrowVolley } from "./arrowVolley";
 import { spearImpale } from "./spearImpale";
 import { lightningStrike, tomePoint } from "./wizardLightning";
-import { wizardBloom } from "./wizardBloom";
+import { BLOOM_OPEN, wizardBloom } from "./wizardBloom";
 import { boulderThrow, HEAVE } from "./boulderThrow";
 import { fallingSpikes } from "./fallingSpikes";
 import { rootVines } from "./rootVines";
@@ -41,7 +42,7 @@ import { disposeSurfaces } from "./detail";
 import { readReviewState } from "./reviewState";
 import { armies, type Lineup } from "../core/armies";
 import { SPELL_LOOK, SpellLightPool, SpellOrb } from "./spells";
-import { hurlFireball } from "./fireballFx";
+import { FIREBALL_IGNITE, hurlFireball } from "./fireballFx";
 import { disposeStrikeAssets, spawnGroundWave, spawnPillar, spawnSlash } from "./strikes";
 import { disposeMeteorAssets } from "./fallingRock";
 import {
@@ -126,6 +127,14 @@ const REF_ASPECT = 16 / 9;
 const MAX_NARROW_FOV = 60;
 
 const PROMOTION_CHOICES: PieceKind[] = ["q", "r", "b", "n"];
+
+/** The Templars' own blades: the swing (seconds it is heard before the blow) and the hit. */
+const TEMPLAR_MELEE: Partial<Record<PieceKind, { swing: { cue: AttackCue; length: number }; hit: AttackCue }>> = {
+  p: { swing: { cue: "templars/p-swing", length: 0.24 }, hit: "templars/p-hit" },
+  r: { swing: { cue: "templars/r-swing", length: 0.42 }, hit: "templars/r-hit" },
+  q: { swing: { cue: "templars/q-swing", length: 0.18 }, hit: "templars/q-hit" },
+  k: { swing: { cue: "templars/k-swing", length: 0.36 }, hit: "templars/k-hit" },
+};
 
 /**
  * How each rank sounds when it goes down: the court and the big bodies die
@@ -449,6 +458,8 @@ export class SceneEngine {
   private boardGeneration = 0;
   /** Replay speed: every animation, tween and effect runs this much faster. */
   private playbackRate = 1;
+  /** Stops for the attack sounds in the air (see {@link sfx}). */
+  private cueStops: (() => void)[] = [];
   /**
    * Kill zoom (a setting, off by default): through a capture the camera
    * frames both fighters and eases back to the player view afterward.
@@ -712,9 +723,16 @@ export class SceneEngine {
     this.factory.onClip((keys, name, clip) => this.adoptClip(keys, name, clip));
     this.controller.setAnimator((event) => this.animateMove(event));
     this.controller.on("state", (snapshot) => this.onState(snapshot));
-    this.controller.on("reset", () => { this.blood.clear(); this.rebuildPieces(); });
+    this.controller.on("reset", () => {
+      this.hushCues();
+      this.blood.clear();
+      // The last game's checkmate dolly leaves its soft backdrop on.
+      this.postfx.setCinematic(this.showcase || this.attract || this.introPlaying);
+      this.rebuildPieces();
+    });
     // A replay seek: the position changed with no move to animate.
     this.controller.on("jump", () => {
+      this.hushCues();
       this.killZoom.target = 0;
       this.postfx.setCinematic(false);
       this.resync();
@@ -1982,8 +2000,8 @@ export class SceneEngine {
         await this.stable.ride({
           scene: this.scene, tweens: this.tweens, fx: this.effects, hooks: this.poseHooks, rider: piece,
           from, to, floor: BOARD_TOP, dust: trails,
-          hoof: (at, volume) => audio.footstep({ pan: this.stereoPan(at), timbre: gait.timbre, volume: gait.volume * volume,
-            jitter: this.strikeRng.signed(0.08) }),
+          hoof: (at, volume) => this.sfx("templars/n-hoof", at, { volume }),
+          shimmer: (at, phase) => this.sfx(phase === "in" ? "templars/n-mount" : "templars/n-dismount", at, { volume: 0.7 }),
           // A new game, the flat tactical view or teardown ends the ride at once.
           stale: () => this.disposed || this.tactical || generation !== this.boardGeneration,
         });
@@ -2026,7 +2044,7 @@ export class SceneEngine {
 
     // Push-off: the back boot scrapes the tile and throws grit behind it.
     piece.flareAura(0.4);
-    audio.footstep({ pan: this.stereoPan(from), timbre: gait.timbre, volume: gait.volume * 0.8 });
+    audio.footstep({ pan: this.stereoPan(from), timbre: this.stepTimbre(piece), volume: gait.volume * 0.8 });
     this.effects.spawnBurst(from.clone().setY(BOARD_TOP + 0.06), 0xc7ac82, trails ? 10 : 5, {
       speed: 1.4,
       life: 0.4,
@@ -2092,6 +2110,11 @@ export class SceneEngine {
     if (hurry > 1) void this.settle(piece, 0.8);
   }
 
+  /** Bare feet for the dinosaurs, whatever plate or finery the rank wears in other armies. */
+  private stepTimbre(piece: PieceView): FootstepTimbre {
+    return this.lineup?.[piece.color] === "dinosaurs" ? "scuff" : GAITS[piece.kind].timbre;
+  }
+
   /**
    * One boot going down mid-march: the step itself, panned to where the figure
    * is on screen and pitch-jittered so a long march never turns metronomic,
@@ -2101,7 +2124,7 @@ export class SceneEngine {
     const at = piece.container.position;
     audio.footstep({
       pan: this.stereoPan(at),
-      timbre: gait.timbre,
+      timbre: this.stepTimbre(piece),
       // Alternating feet are never quite equal, and neither are two steps.
       volume: gait.volume * (index % 2 === 0 ? 1 : 0.93),
       jitter: this.strikeRng.signed(0.08),
@@ -2180,9 +2203,10 @@ export class SceneEngine {
     const gait = GAITS[piece.kind];
     const pan = this.stereoPan(at);
     const volume = gait.volume * Math.min(1.4, 0.85 + strength * 0.45);
-    audio.footstep({ pan, timbre: gait.timbre, volume });
+    const timbre = this.stepTimbre(piece);
+    audio.footstep({ pan, timbre, volume });
     if (piece.kind !== "n") return;
-    audio.footstep({ pan, timbre: gait.timbre, volume: volume * 1.15, delay: 0.07, jitter: -0.09 });
+    audio.footstep({ pan, timbre, volume: volume * 1.15, delay: 0.07, jitter: -0.09 });
   }
 
   /** Knees taking the load: a fast compression that springs back out. */
@@ -2301,13 +2325,18 @@ export class SceneEngine {
     // condemned and the hall is told what is coming.
     if (profile.pillar) await this.passSentence(victim, victimSpot, profile.pillar, settings.postFx);
 
+    const templarCues = this.lineup?.[attacker.color] === "templars" ? TEMPLAR_MELEE[attacker.kind] : undefined;
     // Strike: the skeletal attack clip when the rig carries one, otherwise a
     // wind-up and lunge driven off the runtime node so the board anchor stays
     // put. Note this asks for the clip itself, not merely for a rig — a figure
     // whose strike failed to download must still visibly attack.
     const strike = attacker.hasClip("attack") ? attacker.playAttack() : null;
+    const monstrous = this.lineup?.[attacker.color] === "monsters";
+    if (monstrous && (attacker.kind === "p" || attacker.kind === "q")) this.sfx(`monsters/${attacker.kind}-cry`, standoff);
+    if (monstrous && attacker.kind === "p") this.monsterSfx("p")("heave", standoff, strike?.duration ? strike.impact : 0.3);
     // The Templar crown's judgment: a sword drops out of the sky and lands with the king's blow.
     if (this.lineup?.[attacker.color] === "templars" && attacker.kind === "k") {
+      this.sfx("templars/k-fall", victimSpot, { duration: Math.max(0.32, strike?.duration ? strike.impact : 0.45) });
       void fallingSword(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP),
         attacker.color === "w", strike?.duration ? strike.impact : 0.45).catch(() => undefined);
     }
@@ -2325,7 +2354,7 @@ export class SceneEngine {
     if (this.lineup?.[attacker.color] === "monsters" && attacker.kind === "q") {
       const contact = strike && strike.duration > 0 ? strike.impact : 0.31 + profile.heft * 0.14;
       void floorSpikes(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP),
-        { pierceAt: contact, glow: armies.monsters.flame }).catch(() => undefined);
+        { pierceAt: contact, glow: armies.monsters.flame, onSound: this.monsterSfx("q") }).catch(() => undefined);
     }
 
     // The earlier blows of a double strike (combatMotion: the Templar pawn's two
@@ -2334,17 +2363,24 @@ export class SceneEngine {
     if (blade && strike?.duration) for (const at of [...early, strike.impact]) void bladeTrail(this.scene,this.tweens,blade,at,attacker.kind==="q");
     // The assassin's dagger runs with venom as she draws back to strike.
     const venomous = this.lineup?.[attacker.color] === "templars" && attacker.kind === "q";
+    if (venomous && strike?.duration) this.sfx("templars/q-drip", standoff, { duration: strike.impact, volume: 0.8 });
     if (venomous && blade && strike?.duration) void venomDrip(this.scene, this.tweens, this.effects, blade, strike.impact).catch(() => undefined);
-    if (profile.swing > 0 || blade) {
+    // The monster queen swings nothing: her horns are heard coming up instead.
+    if ((profile.swing > 0 || blade) && !(monstrous && attacker.kind === "q")) {
       // The weapon is heard coming round just before it arrives.
       const lead = strike && strike.duration > 0 ? Math.max(0, strike.impact - 0.18) : 0.05;
-      audio.bladeWhoosh({
+      const swing = templarCues?.swing;
+      if (swing) {
+        for (const at of [...early, strike?.duration ? strike.impact : 0.1]) {
+          this.sfx(swing.cue, standoff, { duration: Math.min(swing.length, at), delay: Math.max(0, at - swing.length), volume: early.includes(at) ? 0.8 : 1 });
+        }
+      } else audio.bladeWhoosh({
         pan: this.stereoPan(standoff),
         volume: profile.swing || 0.56,
         weight: profile.heft,
         delay: lead,
       });
-      for (const at of early) audio.bladeWhoosh({ pan: this.stereoPan(standoff), volume: (profile.swing || 0.56) * 0.8, weight: profile.heft, delay: Math.max(0, at - 0.18) });
+      if (!swing) for (const at of early) audio.bladeWhoosh({ pan: this.stereoPan(standoff), volume: (profile.swing || 0.56) * 0.8, weight: profile.heft, delay: Math.max(0, at - 0.18) });
     }
     // Use the same clock as the mixer so a slow frame cannot move impact ahead of the blade.
     if (strike && strike.duration > 0) {
@@ -2354,6 +2390,7 @@ export class SceneEngine {
           await this.tweens.to({duration:at - elapsed,onUpdate:()=>{}});
           elapsed = at;
           this.woundingBlow(victim, victimSpot, attacker.kind === "q");
+          if (templarCues) this.sfx(templarCues.hit, victimSpot, { weight: 0.3, volume: 0.6 });
         }
         await this.tweens.to({duration:strike.impact - elapsed,onUpdate:()=>{}});
       }
@@ -2364,7 +2401,8 @@ export class SceneEngine {
     const impact = victimSpot.clone().setY(0.55);
     const poison = this.lineup?.[attacker.color] === "templars" && attacker.kind === "q";
     const power = poison ? 0.75 : profile.power;
-    audio.play("capture", Math.min(1, 0.85 * power));
+    if (templarCues) this.sfx(templarCues.hit, victimSpot, { weight: 0.8 });
+    audio.play("capture", Math.min(1, 0.85 * power) * (templarCues ? 0.5 : 1));
     // The board itself is capped: past a point the tiles stop reading as stone.
     if (poison) this.board.impact(strikeSquare, 0x82ce34, 0.62);
     else this.strikeImpact(strikeSquare, Math.min(1.5, power));
@@ -2373,11 +2411,12 @@ export class SceneEngine {
     if (poison) {
       if (!blade) void spawnSlash(this.scene,this.tweens,impact,{color:0xafff53,tilt:-0.68,size:0.91,life:0.32});
       void poisonCut(this.scene,this.tweens,this.effects,impact);
+      this.sfx("templars/q-venom", victimSpot, { duration: 2.6, delay: 0.05, volume: 0.8 });
       toxicPool(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP));
     } else if (army === "monsters" || army === "templars") {
       const color = armies[army].flame;
       // The monster pawn heaves the stone itself up and over.
-      if (army === "monsters" && attacker.kind === "p") flippedSlab(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP), blow);
+      if (army === "monsters" && attacker.kind === "p") flippedSlab(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP), blow, this.monsterSfx("p"));
       if (army === "monsters" || (army === "templars" && attacker.kind === "r")) {
         void spawnGroundWave(this.scene, this.tweens, victimSpot, {color, radius: 1.35, height: BOARD_TOP+.04, echo:true});
       } else if (!blade) {
@@ -2413,7 +2452,7 @@ export class SceneEngine {
 
     // Weight: a blow that carries into the floor sends a wave across the stone.
     if (profile.wave) {
-      audio.groundSlam({ pan: this.stereoPan(victimSpot), volume: Math.min(1, power * 0.6) });
+      audio.groundSlam({ pan: this.stereoPan(victimSpot), volume: Math.min(0.45, power * 0.27) });
       void spawnGroundWave(this.scene, this.tweens, victimSpot, {
         color: profile.wave.color,
         radius: profile.wave.radius,
@@ -2608,14 +2647,23 @@ export class SceneEngine {
     const archer = army === "templars" && attacker.kind === "b";
     const spear = army === "templars" && attacker.kind === "n"
       ? attacker.visual.getObjectByName("WarSpear") as THREE.Mesh | undefined : undefined;
-    if (knifer) { /* no gather: the knives leave the fists on the clip's releases */ }
+    // No gather for the knives: they leave the fists on the clip's releases.
+    if (knifer) this.sfx("robots/n-ready", from, { duration: 0.24 });
     else if (machine) {
+      const ready$ = attacker.kind === "n" ? null : attacker.kind === "b" ? "robots/b-charge" as const : `robots/${attacker.kind}-ready` as const;
+      if (ready$) this.sfx(ready$, from, { duration: cast?.impact || 0.3 });
       let ready = false;
       await this.tweens.to({duration:cast?.impact || 0.3, onUpdate:t => {ready = t >= 1;}});
       if (!ready || this.beat !== activeBeat || victim.isSlain) return;
-    } else if (summoner) { /* no gather: the rock, spikes, vines and walls come on the clip's own beat */ }
+    // No gather: the rock, spikes, vines and walls come on the clip's own beat, under the summoner's roar.
+    } else if (summoner) this.sfx(`monsters/${attacker.kind as "n" | "b" | "r" | "k"}-cry`, from);
     else if (spear) await wait(cast?.impact ?? 0.42);
-    else if (archer) await wait(gather);
+    else if (archer) {
+      this.sfx("templars/b-draw", from, { duration: gather, volume: 0.8 });
+      await wait(gather);
+    }
+    // Static gathers on the knight's tome until the bolt (0.16 s into lightningStrike).
+    if (enchanted && attacker.kind === "n") this.sfx("wizards/n-static", from, { duration: (cast?.duration ? cast.impact : gather) + 0.16 });
     // The kneeling king prays rather than gathers; the knight calls lightning without a purple orb.
     else if (enchanted && (attacker.kind === "k" || attacker.kind === "n" || attacker.kind === "p")) await wait(cast?.duration ? cast.impact : gather);
     else await this.gatherSpell(attacker, enchanted && cast?.duration ? cast.impact : gather, spell.orb);
@@ -2632,21 +2680,22 @@ export class SceneEngine {
     const prime = async () => {
       if (this.beat !== activeBeat || victim.isSlain) return false;
       const duration=.47+.08*spell.blast;
-      audio.spellCharge({pan:this.stereoPan(impact),duration,volume:.38});
+      if (flower) this.sfx("wizards/q-shut", impact, { duration });
+      // The meteors' own fall covers the charge.
+      else if (!shower) audio.spellCharge({pan:this.stereoPan(impact),duration,volume:.38});
       const ready = await windUpBlast(this.scene,this.tweens,impact,this.palette(attacker.color),spell.blast);
       return ready && this.beat === activeBeat && !victim.isSlain;
     };
     if (hurler) {
       // Heaved overhead and hurled in a lob; the victim dies as the rock lands.
       const heave = cast?.duration ?? 0;
-      audio.bladeWhoosh({ pan: this.stereoPan(from), volume: 0.7, weight: 0.95, delay: Math.max(0, (heave || 0.95) * HEAVE.release - 0.08) });
       const hit = await boulderThrow({ scene: this.scene, tweens: this.tweens, fx: this.effects, hooks: this.poseHooks,
         figure: attacker.visual, root: attacker.container.position.clone().setY(BOARD_TOP), target: impact,
-        floor: BOARD_TOP, clip: heave, particles: QUALITY_SETTINGS[this.preset].captureParticles });
+        floor: BOARD_TOP, clip: heave, particles: QUALITY_SETTINGS[this.preset].captureParticles, onSound: this.monsterSfx("r") });
       if (!hit || this.beat !== activeBeat || victim.isSlain) return;
       this.board.impact(strikeSquare, 0x9a8466, 1);
       audio.play("capture", 0.85);
-      audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.8 });
+      audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.4 });
       void spawnGroundWave(this.scene, this.tweens, victimSpot, { color: 0xb8a58a, radius: 1.3, height: BOARD_TOP + 0.03 });
       this.shake.add(0.4);
     } else if (spiker || druid || crusher) {
@@ -2661,98 +2710,106 @@ export class SceneEngine {
       let hit: boolean;
       if (spiker) {
         // The sky comes down on the square (fallingSpikes).
-        audio.bladeWhoosh({ pan: this.stereoPan(impact), volume: 0.75, weight: 0.85, delay: Math.max(0, call - 0.3) });
         hit = await fallingSpikes({ scene: this.scene, tweens: this.tweens, fx: this.effects, ground, impactAt: call,
-          hold: royal ? 1.15 : 0.9, particles, onImpact });
+          hold: royal ? 1.15 : 0.9, particles, onImpact, onSound: this.monsterSfx("n") });
       } else if (druid) {
         // The roots come up out of the earth and drag it under (rootVines).
         const burst = cast?.duration ? cast.duration * VINE_CALL.burst : 0.5;
-        audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.45, delay: burst });
         hit = await rootVines({ scene: this.scene, tweens: this.tweens, fx: this.effects, ground, burstAt: burst,
-          hold: royal ? 1.3 : 1, particles, onImpact });
+          hold: royal ? 1.3 : 1, particles, onImpact, onSound: this.monsterSfx("b") });
       } else {
         // Two spiked walls burst up either side and slam shut (spikeWalls).
-        audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.5, delay: Math.max(0, call - 0.95) });
         hit = await spikeWalls({ scene: this.scene, tweens: this.tweens, fx: this.effects, ground, across: blow,
-          slamAt: call, hold: royal ? 0.95 : 0.7, gore, particles, onImpact });
+          slamAt: call, hold: royal ? 0.95 : 0.7, gore, particles, onImpact, onSound: this.monsterSfx("k") });
       }
       if (!hit || this.beat !== activeBeat || victim.isSlain) return;
       this.board.impact(strikeSquare, druid ? 0x6e5a34 : 0x9a8466, crusher ? 1.3 : 1);
       audio.play("capture", crusher ? 0.95 : 0.85);
-      audio.groundSlam({ pan: this.stereoPan(impact), volume: crusher ? 1 : 0.7 });
+      audio.groundSlam({ pan: this.stereoPan(impact), volume: crusher ? 0.35 : 0.28 });
       if (!druid) this.effects.spawnBurst(impact, gore, Math.round(particles * 0.4), { speed: 2.2, life: 0.55, radius: 0.1, gravity: 7, size: 0.05 });
       if (crusher) void spawnGroundWave(this.scene, this.tweens, victimSpot, { color: 0xb8a58a, radius: 1.6, height: BOARD_TOP + 0.03 });
     } else if (spear) {
-      audio.bladeWhoosh({pan:this.stereoPan(from),volume:0.82,weight:0.58,delay:0});
       // Run through the chest and left in the body; it bleeds out of the back (spearImpale).
       const hit = await spearImpale({ scene: this.scene, tweens: this.tweens, fx: this.effects, held: spear, victim,
-        floor: BOARD_TOP, fluid: fluidFor(this.lineup?.[victim.color]), particles: QUALITY_SETTINGS[this.preset].captureParticles });
+        floor: BOARD_TOP, fluid: fluidFor(this.lineup?.[victim.color]), particles: QUALITY_SETTINGS[this.preset].captureParticles,
+        onThrow: (at, seconds) => this.sfx("templars/n-throw", at, { duration: seconds }) });
       if (!hit || this.beat !== activeBeat || victim.isSlain) return;
       this.strikeImpact(strikeSquare, 1.32);
-      audio.play("capture", 1);
+      this.sfx("templars/n-hit", impact, { weight: 0.7 });
+      audio.play("capture", 0.6);
     } else if (archer) {
-      audio.bladeWhoosh({ pan:this.stereoPan(from), volume:0.6, weight:0.2, delay:0 });
       // A volley of fire arrows; the lofted first one lands last, in the chest (arrowVolley).
       const fluid = fluidFor(this.lineup?.[victim.color]);
       const hit = await arrowVolley({ scene: this.scene, tweens: this.tweens, fx: this.effects,
         source: attacker.castOrigin(), target: impact, floor: BOARD_TOP, body: victim.container,
         gore: fluid === "oil" ? 0x14110d : fluid === "ichor" ? 0x3c4f10 : undefined,
-        onLoose: (at, i) => { if (i) audio.bladeWhoosh({ pan: this.stereoPan(at), volume: 0.32, weight: 0.15, delay: 0 }); },
-        onHit: (at, kind) => audio.impactBoom({ pan: this.stereoPan(at), timbre: kind === "floor" ? "steel" : "earth", volume: 0.12 }) });
+        onLoose: (at, i, seconds) => {
+          this.sfx("templars/b-loose", at);
+          if (!i) this.sfx("templars/b-flight", at, { duration: seconds });
+        },
+        onHit: (at, kind) => this.sfx(kind === "floor" ? "templars/b-stone" : "templars/b-flesh", at) });
       if (!hit || this.beat !== activeBeat || victim.isSlain) return;
       this.strikeImpact(strikeSquare,0.84);
-      audio.play("capture",0.67);
+      audio.play("capture",0.5);
+      this.sfx("templars/b-hit", impact);
+      this.sfx("templars/b-burn", impact, { duration: 2.1, volume: 0.7 });
       this.effects.spawnFlash(impact,1.4,0.17);
       this.effects.spawnBurst(impact,0xff7614,22,{speed:2.2,life:0.44,radius:0.15});
       this.effects.spawnSmoke(impact,{count:4,scale:0.28,rise:0.6,life:0.6,color:0x793813});
     } else if (holy) {
-      audio.spellCast({ pan: this.stereoPan(impact), volume: 0.7 });
-      if (!await holyLight(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP))) return;
+      this.sfx("wizards/k-light", impact, { duration: 0.95 });
+      if (!await holyLight(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP),
+        (at) => this.sfx("wizards/k-touch", at))) return;
+      this.sfx("wizards/k-hit", impact, { weight: 0.6 });
     } else if (rocks) {
-      audio.spellCast({ pan: this.stereoPan(impact), volume: 0.8 });
-      await rockfall(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP + 0.45), blow);
-      audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.75 });
+      this.sfx("wizards/r-fall", impact, { duration: 0.92 });
+      await rockfall(this.scene, this.tweens, this.effects, victimSpot.clone().setY(BOARD_TOP + 0.45), blow,
+        (at, size, last) => this.sfx(last ? "wizards/r-crush" : "wizards/r-land", at, { weight: size }));
+      audio.groundSlam({ pan: this.stereoPan(impact), volume: 0.3 });
     } else if (stomp) {
       // The staff comes down on the stone, and the fire leaves its head.
       const butt = attacker.castOrigin().setY(BOARD_TOP + 0.02);
-      audio.groundSlam({ pan: this.stereoPan(butt), volume: 0.55 });
+      this.sfx("wizards/p-stomp", butt);
+      audio.groundSlam({ pan: this.stereoPan(butt), volume: 0.3 });
       void spawnGroundWave(this.scene, this.tweens, butt, { color: 0xffa043, radius: 0.9, height: BOARD_TOP + 0.03 });
       this.effects.spawnSmoke(butt, { count: 5, radius: 0.18, scale: 0.3, growth: 2.4, life: 0.8, speed: 1.2, rise: 0.12, color: 0x9c8f7d, opacity: 0.45 });
       this.effects.spawnBurst(butt.clone().setY(BOARD_TOP + 0.08), 0xffb35a, 14, { speed: 1.8, life: 0.4, radius: 0.08, gravity: 3 });
       this.shake.add(0.25);
-      audio.spellCast({ pan: this.stereoPan(from), volume: 0.8 });
       await this.throwFireball(attacker, impact, { size: 0.5, look: SPELL_LOOK.b });
     } else if (crimson) {
       // The knight lifts his tome and calls the lightning down (wizardLightning).
-      audio.spellCast({ pan: this.stereoPan(from), volume: 0.85 });
       const struck = await lightningStrike({ scene: this.scene, tweens: this.tweens, fx: this.effects,
         light: this.spellLights.acquire(attacker.color === "w" ? 0xa8d2ff : 0xbcaaff, 7), eye: this.camera.position,
         tome: () => tomePoint(attacker.visual) ?? attacker.castOrigin(), ground: victimSpot.clone().setY(BOARD_TOP),
-        body: impact, white: attacker.color === "w" });
+        body: impact, white: attacker.color === "w",
+        onStroke: (i, peak) => this.sfx(i ? "wizards/n-again" : "wizards/n-strike", impact, { weight: i ? 0.5 : 0.6, volume: i ? peak : 1 }) });
       if (!struck) return;
-      audio.spellImpact({ pan: this.stereoPan(impact), volume: 0.8 });
     } else if (shower) {
-      audio.spellCast({ pan: this.stereoPan(impact), volume: 0.9 });
       // Finish charging as the last stone hits, including under time dilation.
       let charging: Promise<boolean> | undefined;
-      const flight = meteorShower(this.scene, this.tweens, this.effects, impact, blow);
+      const flight = meteorShower(this.scene, this.tweens, this.effects, impact, blow, {
+        onFall: (at, seconds) => this.sfx("wizards/b-fall", at, { duration: seconds, volume: 0.8 }),
+        onHit: (at, last) => this.sfx("wizards/b-hit", at, { weight: last ? 0.7 : 0.35, volume: last ? 1 : 0.7 }),
+      });
       await this.tweens.to({
         duration: METEOR_DURATION - (0.47 + 0.08 * spell.blast),
         onUpdate: t => { if (t >= 1) charging = prime(); },
       });
       if (!await flight || !charging || !await charging || this.beat !== activeBeat || victim.isSlain) return;
     } else if (flower) {
-      audio.spellCast({ pan: this.stereoPan(impact), volume: 0.8 });
+      this.sfx("wizards/q-grow", impact, { duration: BLOOM_OPEN });
       if (!await wizardBloom(this.scene, this.tweens, this.effects, impact, attacker.color === "w",prime)) return;
+      this.sfx("wizards/q-blast", impact, { weight: 0.65 });
     } else if (knifer) {
       // Four knives, hand over hand; the last one takes the square.
       const hit = await robotKnives(this.scene,this.tweens,this.effects,attacker.visual,
         attacker.castOrigin(),impact,() => undefined,{
           clip: cast?.duration,
-          onRelease: at => audio.bladeWhoosh({pan:this.stereoPan(at),volume:0.5,weight:0.12}),
+          onDraw: at => this.sfx("robots/n-draw", at),
+          onRelease: at => this.sfx("robots/n-throw", at, { duration: 0.22 }),
           onHit: (at,_,killing) => {
             if (killing) return;
-            audio.impactBoom({pan:this.stereoPan(at),timbre:"steel",volume:0.16});
+            this.sfx("robots/n-hit", at);
             this.shake.add(0.07);
           },
         });
@@ -2763,16 +2820,18 @@ export class SceneEngine {
       const rank = attacker.kind;
       const hit = await robotVolley(this.scene,this.tweens,this.effects,rank,attacker.visual,
         attacker.castOrigin(),impact,at => {
-          const pan = this.stereoPan(at);
-          if (rank === "p" || rank === "r")
-            audio.impactBoom({pan,timbre:"machine",volume:rank === "p" ? 0.15 : 0.26});
-          else audio.spellCharge({pan,volume:0.52,duration:rank === "b" ? 0.43 : 0.8});
-        });
+          if (rank === "p") this.sfx("robots/p-shot", at);
+          else if (rank === "r") this.sfx("robots/r-launch", at, { duration: 0.644 });
+          else if (rank === "b") this.sfx("robots/b-beam", at, { duration: 0.53 });
+          else if (rank === "q") this.sfx("robots/q-fall", at, { duration: 0.84 });
+          else this.sfx("robots/k-lance", at, { duration: 0.94 });
+        }, { onHit: (at) => this.sfx(rank === "p" ? "robots/p-hit" : "robots/r-hit", at) });
       if (!hit || this.beat !== activeBeat || victim.isSlain) return;
       const nuclear = rank === "q", heavy = nuclear || rank === "k";
       this.board.impact(strikeSquare,nuclear || rank === "r" ? 0xff913a : 0x8adcff,heavy ? 1.3 : rank === "r" ? 1.15 : 0.95);
       this.robotKill(rank,impact,victimSpot,blow);
       if (nuclear) {
+        this.sfx("robots/q-cloud", victimSpot, { duration: 1.35 });
         void atomicCloud(this.scene,this.tweens,victimSpot.clone().setY(BOARD_TOP));
         void spawnGroundWave(this.scene,this.tweens,victimSpot,{color:0xffb05a,radius:2.25,height:BOARD_TOP+0.03,echo:true});
       }
@@ -2812,7 +2871,7 @@ export class SceneEngine {
       this.shake.add(holy ? 0.5 : 0.3);
     } else if (!archer && !spear && !summoner && !machine) {
       if (!flower && !shower && !await prime()) return;
-      this.spellBurst(attacker.color,impact,strikeSquare,spell.blast,spell.ring || 1.45);
+      this.spellBurst(attacker.color,impact,strikeSquare,spell.blast,spell.ring || 1.45,flower || shower ? 0.3 : 1);
     }
     // Every branch above returns early unless its blow has just landed.
     this.detonate(attacker, victim, impact, blow, strikeSquare, spear ? 1.55 : summoner ? 1.2 : Math.max(1, spell.blast),
@@ -2938,7 +2997,8 @@ export class SceneEngine {
       .addScaledVector(side, this.strikeRng.signed(0.25))
       .setY(target.y + (this.strikeRng.next() - 0.4) * 0.3);
     }
-    audio.spellCast({ pan: this.stereoPan(start), volume: leader ? 0.5 : 1 });
+    const volume = leader ? 0.5 : 1;
+    if (!leader) this.sfx("wizards/p-ignite", start, { duration: FIREBALL_IGNITE });
     // The ball itself, its trail and its splash (fireballFx). Only the killing
     // bolt lights the hall: the leaders it is sent ahead of would be fighting
     // over the same three slots for a few frames each.
@@ -2953,12 +3013,15 @@ export class SceneEngine {
       light: leader ? null : this.spellLights.acquire(look.light, 4.6),
       particles: settings.captureParticles,
       leader,
-      onLaunch: () => this.shake.add(leader ? 0.04 : 0.08),
+      onLaunch: (at, flight) => {
+        this.shake.add(leader ? 0.04 : 0.08);
+        this.sfx("wizards/p-flight", at, { duration: flight, weight: size, volume });
+      },
     });
+    if (landed) this.sfx("wizards/p-burst", aim, { weight: size, volume });
 
     // A leader breaks on its own: a small clap of fire, no square taken.
     if (leader && landed) {
-      audio.spellImpact({ pan: this.stereoPan(aim), volume: 0.4 });
       this.effects.spawnFlash(aim, 1.1, 0.16);
       this.shake.add(0.14);
     }
@@ -2971,11 +3034,11 @@ export class SceneEngine {
    * caster put behind it, and `ring` rolls the blast out across the stone — the
    * sorceress leaves one, the mage does not.
    */
-  private spellBurst(color: Faction, at: THREE.Vector3, square: SquareId, scale = 1, ring = 0): void {
+  private spellBurst(color: Faction, at: THREE.Vector3, square: SquareId, scale = 1, ring = 0, loudness = 1): void {
     const settings = QUALITY_SETTINGS[this.preset];
     const look = this.palette(color);
 
-    audio.spellImpact({ pan: this.stereoPan(at), volume: Math.min(1.4, scale) });
+    audio.spellImpact({ pan: this.stereoPan(at), volume: Math.min(1.4, scale) * loudness });
     audio.play("capture", Math.min(1, 0.5 * scale));
     this.strikeImpact(square, Math.min(1.5, 1.1 * scale));
     this.effects.spawnFlash(at, Math.min(4.6, 3.4 * scale), 0.19);
@@ -3113,7 +3176,7 @@ export class SceneEngine {
     const settings = QUALITY_SETTINGS[this.preset];
     victim.takeHit(this.lineup?.[victim.color] && !this.tactical ? .38 : 1);
     this.blood.hit(victim.container.position.clone().setY(BOARD_TOP), blow, this.lineup?.[victim.color], settings.captureParticles);
-    audio.bodyFall(0.8);
+    audio.bodyFall(0.35);
 
     const chest = victim.container.position.clone().setY(0.5);
     this.cryOut(victim, chest);
@@ -3435,16 +3498,51 @@ export class SceneEngine {
   /**
    * The figure's own dying voice. Each rank in each army has its own recorded
    * cry, panned to where the body is on screen and pitch-jittered so repeats
-   * never sound identical; heavier ranks die louder and a touch lower.
+   * never sound identical; heavier ranks die louder and a touch lower. Robots,
+   * monsters and dinosaurs have voices of their own (audio/sfx), not a human's.
    */
   private cryOut(victim: PieceView, chest: THREE.Vector3): void {
     const weight = CRY_WEIGHT[victim.kind];
+    const army = this.lineup?.[victim.color];
+    if (audio.hasDeathVoice(army)) {
+      audio.deathVoice(army, victim.kind, { pan: this.stereoPan(chest), volume: weight.volume, delay: this.strikeRng.range(0.03, 0.08) });
+      return;
+    }
     audio.deathCry(victim.color, victim.kind, {
       pan: this.stereoPan(chest),
       volume: weight.volume,
       rate: weight.rate * this.strikeRng.range(0.95, 1.05),
       delay: this.strikeRng.range(0.03, 0.08),
     });
+  }
+
+  /**
+   * An attack's own sound (audio/sfx), placed at a world point. Its timing is
+   * stretched with a slowed replay, like the action it belongs to.
+   */
+  private sfx(name: AttackCue, at: THREE.Vector3, options: Omit<CueOptions, "pan"> = {}): void {
+    const stretch = 1 / this.playbackRate;
+    const stop = audio.cue(name, {
+      ...options,
+      pan: this.stereoPan(at),
+      delay: (options.delay ?? 0) * stretch,
+      duration: options.duration === undefined ? undefined : options.duration * stretch,
+    });
+    this.cueStops.push(stop);
+    if (this.cueStops.length > 40) this.cueStops.shift();
+  }
+
+  /** The monsters' effects report each sound moment by its cue name; this plays them for one rank. */
+  private monsterSfx(rank: "p" | "n" | "b" | "r" | "q" | "k") {
+    return (moment: string, at: THREE.Vector3, seconds: number) => this.sfx(`monsters/${rank}-${moment}` as AttackCue, at, {
+      duration: seconds || undefined,
+      volume: moment === "flight" || moment === "stab" ? 0.75 : moment === "fall" ? 0.8 : 1,
+    });
+  }
+
+  /** Cuts every attack sound still playing: the fight it belonged to is gone. */
+  private hushCues(): void {
+    for (const stop of this.cueStops.splice(0)) stop();
   }
 
   /** Where a world point sits across the screen, as a -1..1 stereo position. */
@@ -3511,7 +3609,8 @@ export class SceneEngine {
     this.impact.setLight(this.spellLights.acquire(look.glow, 4.5), centre, Math.min(12, 5 * weight), 0.3);
     this.shake.punch(toward, 0.05 * weight, 1.6 * weight);
     this.shake.add(0.1 * weight);
-    audio.impactBoom({ pan, volume: Math.min(1.2, 0.55 + 0.25 * weight), weight: Math.min(1, weight / 2.2), timbre: style });
+    // The booms stay under the army's own blow: together they read as one hit, not a thud after it.
+    audio.impactBoom({ pan, volume: Math.min(0.6, 0.27 + 0.12 * weight), weight: Math.min(0.6, weight / 2.2), timbre: style });
 
     // BOOM: the burst through the body, thrown on down the line of the blow.
     const through = centre.clone().addScaledVector(dir, 0.24).setY(centre.y + 0.16);
@@ -3522,7 +3621,7 @@ export class SceneEngine {
       });
       this.shake.punch(toward, 0.03 * weight, 0.8 * weight);
       this.shake.add(0.06 * weight);
-      audio.impactBoom({ pan, volume: 0.4 + 0.15 * weight, weight: 0.25, timbre: style });
+      audio.impactBoom({ pan, volume: 0.16 + 0.06 * weight, weight: 0.25, timbre: style });
     });
 
     // BOOM: the floor answers. Kept for the kills that carry real weight.
@@ -3534,7 +3633,7 @@ export class SceneEngine {
       this.board.impact(square, look.glow, Math.min(1.2, 0.45 * weight));
       this.shake.punch(DOWN, 0.045 * weight, 0.5 * weight);
       this.shake.add(0.12 * weight);
-      audio.groundSlam({ pan, volume: Math.min(1, 0.35 + 0.25 * weight) });
+      audio.groundSlam({ pan, volume: Math.min(0.4, 0.14 + 0.1 * weight) });
     });
     if (!finale) return;
     // Checkmate: the hall itself takes one more.
@@ -3544,8 +3643,8 @@ export class SceneEngine {
       this.board.impact(square, look.glow, 1.4);
       this.shake.punch(DOWN, 0.08, 2.2);
       this.shake.add(0.3);
-      audio.impactBoom({ pan, volume: 1.2, weight: 1, timbre: "earth" });
-      audio.groundSlam({ pan, volume: 1 });
+      audio.impactBoom({ pan, volume: 0.8, weight: 1, timbre: "earth" });
+      audio.groundSlam({ pan, volume: 0.6 });
     });
   }
 
@@ -3927,7 +4026,7 @@ export class SceneEngine {
     this.introSkipped = false;
     this.interactive = false;
     this.controls.enabled = false;
-    this.postfx.setCinematic(true, 7);
+    this.postfx.setCinematic(true);
 
     const path: CameraShot[] = [
       { position: new THREE.Vector3(13.5, 2.1, 12.5), target: new THREE.Vector3(5, 3.2, 3.5) },
@@ -4008,7 +4107,7 @@ export class SceneEngine {
       if (army === "templars") {
         const blade = king.visual.getObjectByName("BladeTip");
         if (blade) void bladeTrail(this.scene, this.tweens, blade, release, false);
-        audio.bladeWhoosh({ pan: this.stereoPan(origin), volume: .85, weight: .86, delay: Math.max(0, release-.18) });
+        this.sfx("templars/k-swing", origin, { duration: Math.min(.36, release), delay: Math.max(0, release-.36) });
         await this.tweens.to({ duration: release, onUpdate: t => {
           const reach = Math.min(.36, distance*.22)*t*t;
           king.runtime.position.x = forward.x*reach;
@@ -4017,21 +4116,28 @@ export class SceneEngine {
         if (!live()) return;
         void spawnSlash(this.scene, this.tweens, heart.clone().lerp(target,.43),
           { color: accent, size: 1.38, tilt: -.74, life: .32 });
-        if (distance > 1.6) await fallingSword(this.scene,this.tweens,this.effects,enemy,king.color==="w",.4);
+        if (distance > 1.6) {
+          this.sfx("templars/k-fall", enemy, { duration: .4 });
+          await fallingSword(this.scene,this.tweens,this.effects,enemy,king.color==="w",.4);
+          if (!live()) return;
+          this.sfx("templars/k-hit", enemy, { volume: .85 });
+        } else this.sfx("templars/p-hit", enemy, { weight: .8 });
       } else if (army === "dinosaurs") {
         await hold(release);
         if (!live()) return;
         await wave(enemy, 1.1);
       } else if (army === "monsters") {
         await spikeWalls({ scene:this.scene, tweens:this.tweens, fx:this.effects,
-          ground:enemy, across:forward, slamAt:release, hold:.14, particles:18,
+          ground:enemy, across:forward, slamAt:release, hold:.14, particles:18, onSound:this.monsterSfx("k"),
           onImpact: strength => this.shake.add(.32*strength) });
       } else if (army === "robots") {
         await robotVolley(this.scene,this.tweens,this.effects,"k",king.visual,
-          king.castOrigin(),target,at=>audio.spellCharge({pan:this.stereoPan(at),volume:.56,duration:.8}));
+          king.castOrigin(),target,at=>this.sfx("robots/k-lance",at,{duration:.94}));
       } else {
-        audio.spellCast({pan:this.stereoPan(origin),volume:.75});
-        await holyLight(this.scene,this.tweens,this.effects,enemy);
+        this.sfx("wizards/k-light", enemy, { duration: .95 });
+        await holyLight(this.scene,this.tweens,this.effects,enemy,at=>this.sfx("wizards/k-touch",at));
+        if (!live()) return;
+        this.sfx("wizards/k-hit", enemy, { weight: .6, volume: .8 });
       }
       if (!live()) return;
       checker.takeHit(.45);
@@ -4096,7 +4202,7 @@ export class SceneEngine {
         }
       }
     }
-    this.postfx.setCinematic(true, Math.max(4, this.camera.position.distanceTo(focus) * 0.55));
+    this.postfx.setCinematic(true);
     const direction = this.camera.position.clone().sub(focus).normalize();
     const shot: CameraShot = {
       position: focus.clone().add(direction.multiplyScalar(3.4)).setY(1.9),
@@ -4143,7 +4249,7 @@ export class SceneEngine {
     group.position.set(0, 2.6, 0);
     this.scene.add(group);
     this.promotionGroup = group;
-    this.postfx.setCinematic(true, this.camera.position.distanceTo(group.position));
+    this.postfx.setCinematic(true);
     this.callbacks.onPromotionOpen(true);
   }
 
@@ -4806,13 +4912,13 @@ export class SceneEngine {
     if (this.showcase === active && this.showcaseOrbitSpeed === orbitSpeed) return;
     this.showcase = active;
     this.showcaseOrbitSpeed = orbitSpeed;
-    this.postfx.setCinematic(active, 9);
+    this.postfx.setCinematic(active);
     if (!active) this.controls.autoRotate = false;
   }
 
   setAttract(active: boolean): void {
     this.attract = active;
-    this.postfx.setCinematic(active, 10);
+    this.postfx.setCinematic(active);
     if (active) {
       this.controls.enabled = false;
       void this.moveCameraTo(CAMERA_SHOTS.cinematic, 2);
@@ -5129,6 +5235,7 @@ export class SceneEngine {
     disposeSurfaces();
     disposeDinoSkin();
     disposeDinoDetail();
+    this.hushCues();
     this.disposed = true;
     this.running = false;
     cancelAnimationFrame(this.frameId);

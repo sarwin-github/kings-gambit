@@ -36,6 +36,8 @@ export interface FloorSpikesOptions {
   count?: number;
   /** Accent glowing up out of the cracks (the army's flame). */
   glow?: number;
+  /** Moments to be heard, where, and how many seconds each lasts (0: a blow). Cues "monsters/q-*". */
+  onSound?: (moment: "crack" | "horn" | "pierce" | "sink", at: T.Vector3, seconds: number) => void;
 }
 
 /** A curved, faceted horn of unit radius: base on the origin, tip at y = 1, bowing toward +x. */
@@ -225,7 +227,7 @@ export async function floorSpikes(
   const lastSink = Math.max(...spikes.map((s) => s.sinkStart)) + sinkTime;
   const total = lastSink + 0.45;
 
-  let pierced = false;
+  let pierced = false, cracking = false, sinking = false;
   let rumble = 0;
   const v = new T.Vector3();
 
@@ -237,6 +239,10 @@ export async function floorSpikes(
       onUpdate: (t) => {
         const now = t * total;
 
+        if (!cracking && now < pierce) {
+          cracking = true;
+          options.onSound?.("crack", ground, pierce - now);
+        }
         // The stone splits open, then closes up again once the spikes are gone.
         const open = smoothstep(now, 0, 0.22);
         const close = 1 - smoothstep(now, lastSink - 0.1, total);
@@ -262,10 +268,16 @@ export async function floorSpikes(
           s.mesh.position.x += shiver;
           if (!s.erupted) {
             s.erupted = true;
+            // The spine (added last) is heard as it runs the body through.
+            if (s !== spikes[spikes.length - 1]) options.onSound?.("horn", s.base, 0);
             fx.spawnBurst(s.base.clone().setY(ground.y + 0.05), GRIT, 7, { speed: 1.6, life: 0.45, radius: 0.05, gravity: 6, size: 0.05, rise: 1.2 });
           }
           if (!s.sunk && now >= s.sinkStart) {
             s.sunk = true;
+            if (!sinking) {
+              sinking = true;
+              options.onSound?.("sink", ground, Math.max(0, lastSink - now));
+            }
             // Crumbling: bone chips shed off the spike as it goes back down.
             const top = s.base.clone().addScaledVector(s.axis, s.length * 0.6);
             fx.spawnBurst(top, BONE, 8, { speed: 0.8, life: 0.55, radius: 0.08, gravity: 5, size: 0.045 });
@@ -276,6 +288,7 @@ export async function floorSpikes(
 
         if (!pierced && now >= pierce) {
           pierced = true;
+          options.onSound?.("pierce", ground, 0);
           const chest = ground.clone().setY(ground.y + 0.5);
           fx.spawnBurst(chest, BONE, 18, { speed: 2.4, life: 0.5, radius: 0.12, gravity: 4, size: 0.06 });
           fx.spawnSmoke(ground.clone().setY(ground.y + 0.08), {

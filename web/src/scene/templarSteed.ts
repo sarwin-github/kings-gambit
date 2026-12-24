@@ -1988,6 +1988,8 @@ export interface RideOptions {
   dust: boolean;
   /** A hoof striking the board (for the hoofbeat sound). */
   hoof?: (at: T.Vector3, volume: number) => void;
+  /** The horse starts to burn in under the knight, or to burn away (for their sounds). */
+  shimmer?: (at: T.Vector3, phase: "in" | "out") => void;
   /** True once the board was rebuilt under the move: the ride stops at once. */
   stale?: () => boolean;
 }
@@ -2167,6 +2169,7 @@ export class TemplarStable {
       void rider.turnTowards(to, tweens, 0.16);
       dustAt(from, 1);
       holy(from);
+      o.shimmer?.(from, "in");
       state.hand = true;
       await beat(RIDE_TIMING.mount, (t) => {
         state.mount = Ease.outCubic(t);
@@ -2269,6 +2272,7 @@ export class TemplarStable {
       // burns away from the ears down into a last puff of dust and gold.
       ground.copy(to);
       holy(to);
+      o.shimmer?.(to, "out");
       await beat(RIDE_TIMING.dismount, (t) => {
         state.mount = 1 - Ease.inOutCubic(t);
         state.lean = 0;

@@ -38,6 +38,14 @@ const MODELS: { what: string; title: string; author: string; authorUrl: string; 
   },
 ];
 
+/** CC0 recordings behind the dinosaur and monster voices. */
+const SOUNDS = [
+  { title: "T-Rex Calls", author: "CaveboyTup", source: "https://opengameart.org/content/t-rex-calls" },
+  { title: "Small Dino Raspy Calls", author: "CaveboyTup", source: "https://opengameart.org/content/small-dino-raspy-calls" },
+  { title: "80 CC0 creature SFX", author: "rubberduck", source: "https://opengameart.org/content/80-cc0-creature-sfx" },
+  { title: "80 CC0 creature SFX #2", author: "rubberduck", source: "https://opengameart.org/content/80-cc0-creture-sfx-2" },
+];
+
 const LICENSE = "https://creativecommons.org/licenses/by/4.0/";
 
 export function Credits() {
@@ -53,6 +61,14 @@ export function Credits() {
             {m.note ? ` (modified: ${m.note})` : ""}
           </li>
         ))}
+        <li>
+          Dinosaur and monster voices, made from CC0 recordings:{" "}
+          {SOUNDS.map((s, i) => (
+            <span key={s.source}>
+              {i ? ", " : ""}&ldquo;<a className="underline" href={s.source} target="_blank" rel="noreferrer">{s.title}</a>&rdquo; by {s.author}
+            </span>
+          ))}
+        </li>
       </ul>
     </details>
   );

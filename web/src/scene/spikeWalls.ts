@@ -147,6 +147,8 @@ export interface SpikeWallsOptions {
   particles?: number;
   /** The ground's jolts, with how hard (0..1): for the camera. */
   onImpact?: (strength: number) => void;
+  /** Moments to be heard, where, and how many seconds each lasts (0: a blow). Cues "monsters/k-*". */
+  onSound?: (moment: "rumble" | "rise" | "rush" | "clap" | "part", at: T.Vector3, seconds: number) => void;
 }
 
 const UP = new T.Vector3(0, 1, 0);
@@ -220,6 +222,7 @@ export function spikeWalls(o: SpikeWallsOptions): Promise<boolean> {
 
   let now = 0, last = 0, nextRumble = 0.04, nextGrind = timing.grind;
   let broke = false, shut = false, parted = false, sinking = false;
+  let rumbling = false, rushing = false;
   let resolveSlam: (hit: boolean) => void = () => undefined;
   const crush = new Promise<boolean>((resolve) => (resolveSlam = resolve));
 
@@ -239,6 +242,14 @@ export function spikeWalls(o: SpikeWallsOptions): Promise<boolean> {
   const step = () => {
     const dt = Math.min(0.05, Math.max(0, now - last));
     last = now;
+    if (!rumbling) {
+      rumbling = true;
+      o.onSound?.("rumble", ground, Math.max(0, rise - now));
+    }
+    if (!rushing && now >= timing.grind && now < slam) {
+      rushing = true;
+      o.onSound?.("rush", ground, slam - now);
+    }
     // The floor splits along both lines, and settles at the end.
     const open = smoothstep(now, 0, rise + 0.1);
     earth.scale.set(Math.max(0.001, 1.9 * open), Math.max(0.001, 1.15 * (0.4 + 0.6 * open)), 1);
@@ -267,6 +278,7 @@ export function spikeWalls(o: SpikeWallsOptions): Promise<boolean> {
         chips.spray(random, sP, 6, UP, 2.4, now, 0.045, 0.3);
       }
       o.onImpact?.(0.3);
+      o.onSound?.("rise", ground, Math.max(0, timing.grind - now));
     }
     if (now >= timing.grind && now < slam - 0.12 && now >= nextGrind) {
       nextGrind = now + 0.08;
@@ -288,11 +300,13 @@ export function spikeWalls(o: SpikeWallsOptions): Promise<boolean> {
       chips.spray(random, sP, 8, sX.negate(), 2.8, now, 0.05, 0.2);
       fx.spawnSmoke(sP.setY(floor + 0.1), { count: 8, radius: 0.45, scale: 0.4, growth: 2.6, life: 1.2, speed: 1.6, rise: 0.25, color: 0x8f8170, opacity: 0.55 });
       o.onImpact?.(1);
+      o.onSound?.("clap", ground, 0);
       resolveSlam(true);
     }
     if (!parted && now >= timing.part) {
       parted = true;
       o.onImpact?.(0.12);
+      o.onSound?.("part", ground, Math.max(0, sunk - now));
     }
     if (!sinking && now >= sinkAt) {
       sinking = true;

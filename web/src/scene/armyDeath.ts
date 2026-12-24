@@ -509,7 +509,8 @@ export async function finishArmyDeath(piece:PieceView, army:Army, tweens:TweenMa
       if(!impact && t>=(robot ? .33:monster ? rupture:.12)){
         impact=true;
         if(robot||monster){
-          audio.impactBoom({timbre:robot ? "machine":"earth"});
+          // Under the kill, not over it: the death voice carries this moment.
+          audio.impactBoom({timbre:robot ? "machine":"earth",volume:.3,weight:.25});
           if(robot) fx.spawnFlash(origin.clone().setY(.36),.36,.115);
         }
       }

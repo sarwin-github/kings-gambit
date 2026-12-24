@@ -233,6 +233,8 @@ export interface RootVinesOptions {
   particles?: number;
   /** The earth's jolts, with how hard (0..1): for the camera. */
   onImpact?: (strength: number) => void;
+  /** Moments to be heard, where, and how many seconds each lasts (0: a blow). Cues "monsters/b-*". */
+  onSound?: (moment: "crack" | "burst" | "coil" | "grip" | "drag", at: T.Vector3, seconds: number) => void;
 }
 
 const UP = new T.Vector3(0, 1, 0);
@@ -336,6 +338,7 @@ export function rootVines(o: RootVinesOptions): Promise<boolean> {
 
   let now = 0, last = 0, nextRumble = crackAt;
   let burst = false, bound = false, withering = false;
+  let cracking = false, coiling = false, dragging = false;
   let resolveBound: (hit: boolean) => void = () => undefined;
   const bind = new Promise<boolean>((resolve) => (resolveBound = resolve));
   const { line, frameN, frameB, radius, position, normal, uv } = rig;
@@ -433,6 +436,20 @@ export function rootVines(o: RootVinesOptions): Promise<boolean> {
     const open = smoothstep(now, crackAt, burstAt + 0.08);
     earth.scale.setScalar(Math.max(0.001, 1.15 * (0.3 + 0.7 * Ease.outCubic(open))));
     earth.material.opacity = 0.92 * open * (1 - smoothstep(now, end, total));
+    if (!cracking && now >= crackAt && now < burstAt) {
+      cracking = true;
+      o.onSound?.("crack", ground, burstAt - now);
+    }
+    // The vines have whipped up and begin to wind.
+    if (!coiling && now >= burstAt + WHIP * 0.55 && now < killAt) {
+      coiling = true;
+      o.onSound?.("coil", ground, killAt - now);
+    }
+    // The grip has bitten; what is left is the long haul under.
+    if (!dragging && now >= killAt + 0.3) {
+      dragging = true;
+      o.onSound?.("drag", ground, Math.max(0, end - now));
+    }
     if (now < burstAt && now >= nextRumble) {
       nextRumble = now + 0.08;
       sP.copy(ground).setY(floor + 0.03);
@@ -450,6 +467,7 @@ export function rootVines(o: RootVinesOptions): Promise<boolean> {
         count: 6, radius: 0.36, scale: 0.32, growth: 2.4, life: 1.1, speed: 1.2, rise: 0.2, color: 0x6e5e4a, opacity: 0.5,
       });
       o.onImpact?.(0.22);
+      o.onSound?.("burst", ground, 0);
     }
     if (!bound && now >= killAt) {
       bound = true;
@@ -457,6 +475,7 @@ export function rootVines(o: RootVinesOptions): Promise<boolean> {
       sP.copy(ground).setY(floor + 0.55);
       fx.spawnBurst(sP, 0x6d5a3c, Math.round(particles * 0.35), { speed: 1.8, life: 0.45, radius: 0.18, gravity: 5, size: 0.04 });
       o.onImpact?.(0.35);
+      o.onSound?.("grip", ground, 0);
       resolveBound(true);
     }
     if (!withering && now >= retractAt) {

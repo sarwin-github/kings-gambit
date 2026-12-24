@@ -57,8 +57,8 @@ export interface FireballShot {
   particles: number;
   /** A leader: no ignition, a smaller splash, no floor fire. */
   leader: boolean;
-  /** Called once, as the ball leaves the staff. */
-  onLaunch?: (from: T.Vector3) => void;
+  /** Called once, as the ball leaves the staff, with the seconds it will fly. */
+  onLaunch?: (from: T.Vector3, flight: number) => void;
 }
 
 const NOISE = /* glsl */ `
@@ -388,7 +388,7 @@ export async function hurlFireball(shot: FireballShot): Promise<boolean> {
     const flight = fireballFlight(distance);
     const lift = 0.1 + distance * 0.05;
     const base = clock;
-    shot.onLaunch?.(start);
+    shot.onLaunch?.(start, flight);
     const muzzle = Math.round(7 * budget);
     for (let i = 0; i < muzzle; i += 1) {
       puffs.emit(0, start.x, start.y, start.z,

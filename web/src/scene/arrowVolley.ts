@@ -42,8 +42,8 @@ export interface VolleyOptions {
   body?: T.Object3D;
   /** What the victim bleeds (sRGB). */
   gore?: number;
-  /** An arrow leaves the bow. */
-  onLoose?: (at: T.Vector3, index: number) => void;
+  /** An arrow leaves the bow; it lands `seconds` later. The first one (index 0) is the killing shot. */
+  onLoose?: (at: T.Vector3, index: number, seconds: number) => void;
   /** An arrow lands; the killing one is reported by the promise instead. */
   onHit?: (at: T.Vector3, kind: "floor" | "body") => void;
 }
@@ -521,7 +521,7 @@ export async function arrowVolley(o: VolleyOptions): Promise<boolean> {
           const shot = shots[i];
           if (!shot.released && s >= shot.loose) {
             shot.released = true;
-            o.onLoose?.(shot.from, i);
+            o.onLoose?.(shot.from, i, shot.land - shot.loose);
           }
           if (shot.released && !shot.stuck && s >= shot.land) stick(shot);
           if (!place(shot, i, s, dt)) for (const mesh of perArrow) mesh.setMatrixAt(i, hidden);

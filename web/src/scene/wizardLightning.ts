@@ -260,6 +260,8 @@ export interface LightningCall {
   /** The victim's body, where the arc from the book lands. */
   body: T.Vector3;
   white: boolean;
+  /** Called as each stroke lands: 0 is the bolt that kills, 1 to 3 the re-strikes. */
+  onStroke?: (index: number, brightness: number) => void;
 }
 
 /** Re-strokes down the same channel, in seconds after the first, and their brightness. */
@@ -358,6 +360,7 @@ export async function lightningStrike(call: LightningCall): Promise<boolean> {
   top.copy(ground).addScaledVector(lateral, 0.55).setY(ground.y + 6.2);
   const strike = new T.Vector3().copy(ground).setY(ground.y + 0.02);
   const stroke = (n: number) => {
+    call.onStroke?.(n, STROKES[n].peak);
     bolts.clear();
     const main = n === 0
       ? bolts.add(top, strike, 5, 0.2, 0.11, 1, 0)

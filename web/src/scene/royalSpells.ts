@@ -54,12 +54,20 @@ function meteorWake() {
   return {mesh, update};
 }
 
-export async function meteorShower(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T.Vector3, blow:T.Vector3) {
-  const hits = await Promise.all([-1,1,0].map((lane,i) => meteor(scene,tweens,fx,at,blow,lane,i)));
+/** Moments of the shower to hang sound on; both get the spot the meteor is aimed at. */
+export interface MeteorCues {
+  /** A meteor appears and will land in `seconds`. */
+  onFall?: (target:T.Vector3, seconds:number) => void;
+  /** It lands; `last` is the one that kills. */
+  onHit?: (target:T.Vector3, last:boolean) => void;
+}
+
+export async function meteorShower(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T.Vector3, blow:T.Vector3, cues:MeteorCues = {}) {
+  const hits = await Promise.all([-1,1,0].map((lane,i) => meteor(scene,tweens,fx,at,blow,lane,i,cues)));
   return hits.every(Boolean);
 }
 
-async function meteor(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T.Vector3, blow:T.Vector3, lane:number, order:number) {
+async function meteor(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T.Vector3, blow:T.Vector3, lane:number, order:number, cues:MeteorCues) {
   const rock = new T.Group();
   rock.name = "Falling meteor";
   // Charred basalt split by molten cracks (fallingRock.ts): the glow is in the
@@ -87,6 +95,7 @@ async function meteor(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T
     await tweens.to({duration:end,easing:Ease.linear,onUpdate:progress=>{
       const t = (progress * end - start) / (end - start);
       if (t <= 0) return;
+      if (!rock.visible) cues.onFall?.(target, (1 - t) * (end - start));
       rock.visible = true;
       landed = progress >= 1;
       path(t,rock.position);
@@ -100,7 +109,10 @@ async function meteor(scene:T.Scene, tweens:TweenManager, fx:EffectsSystem, at:T
       }
     }});
   } finally {
-    if(landed) fx.spawnBurst(target,0xff8822,lane ? 9 : 15,{speed:1.6,life:0.27});
+    if(landed) {
+      fx.spawnBurst(target,0xff8822,lane ? 9 : 15,{speed:1.6,life:0.27});
+      cues.onHit?.(target, order === 2);
+    }
     scene.remove(rock);
     // The meteor rock's shape is shared with the boulders; only its material is its own.
     shell.material.dispose();
@@ -209,9 +221,10 @@ export async function fallingSword(scene:T.Scene,tweens:TweenManager,fx:EffectsS
 
 /**
  * Three descending strikes. Reuse the beam, halo and pool between pulses,
- * resolving on the last impact so the fall stays in sync.
+ * resolving on the last impact so the fall stays in sync. `onTouch` is called
+ * as each of the first two lands.
  */
-export async function holyLight(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,ground:T.Vector3) {
+export async function holyLight(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,ground:T.Vector3,onTouch?:(at:T.Vector3)=>void) {
   const group=new T.Group();
   group.name="Holy light";
   group.position.copy(ground);
@@ -263,6 +276,7 @@ export async function holyLight(scene:T.Scene,tweens:TweenManager,fx:EffectsSyst
         const at = ground.clone().add(new T.Vector3(pulse.x, 0.18, pulse.z));
         fx.spawnFlash(at, 1.3 * pulse.size, 0.13);
         fx.spawnBurst(at, 0xffde86, 12, {speed:1.5,life:0.32,radius:0.18,gravity:1.4,size:0.044});
+        onTouch?.(at);
       }
       landed = t === 1;
     }});
@@ -394,8 +408,11 @@ export function toxicPool(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,gro
 /**
  * The monster pawn's heave: the flagstone under the victim is torn up and
  * flipped end over end away from the attacker, like a table thrown over.
+ * `onSound` hears it wrenched loose (with its seconds in the air) and crash back.
  */
-export function flippedSlab(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,ground:T.Vector3,blow:T.Vector3) {
+export function flippedSlab(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,ground:T.Vector3,blow:T.Vector3,
+  onSound?:(moment:"flip"|"crash",at:T.Vector3,seconds:number)=>void) {
+  onSound?.("flip",ground,1.05*0.72);
   const slab=new T.Mesh(new T.BoxGeometry(0.62,0.06,0.62,4,1,4),new T.MeshStandardMaterial({color:0x5e554a,roughness:0.92,transparent:true}));
   const pos=slab.geometry.getAttribute("position");
   for(let i=0;i<pos.count;i++){
@@ -424,6 +441,7 @@ export function flippedSlab(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,g
     slab.material.opacity=1-smoothstep(t,0.78,1);
     if(!landed&&fly>=1){
       landed=true;
+      onSound?.("crash",pivot.position,0);
       fx.spawnBurst(pivot.position.clone().setY(ground.y+0.08),0x8c7a62,18,{speed:2.2,life:0.6,radius:0.25,gravity:6,size:0.06,rise:1});
       fx.spawnSmoke(pivot.position.clone().setY(ground.y+0.06),{count:5,radius:0.3,scale:0.35,growth:2.4,life:0.9,speed:1.2,rise:0.15,color:0x9c8f7d,opacity:0.5});
     }
@@ -435,9 +453,11 @@ export function flippedSlab(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,g
 /**
  * Boulders called down out of the sky onto the target: they drop steeply,
  * tumbling and trailing dust, and burst into chips where they land. The last
- * and largest is the one that kills; it resolves when that one lands.
+ * and largest is the one that kills; it resolves when that one lands. `onLand`
+ * is called as each touches down, with its size (0.3 to 0.66).
  */
-export async function rockfall(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,at:T.Vector3,blow:T.Vector3) {
+export async function rockfall(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,at:T.Vector3,blow:T.Vector3,
+  onLand?:(at:T.Vector3,size:number,last:boolean)=>void) {
   const side=new T.Vector3(blow.z,0,-blow.x);
   const drops=[
     {lane:-0.9,depth:0.25,size:0.42,delay:0},
@@ -449,10 +469,11 @@ export async function rockfall(scene:T.Scene,tweens:TweenManager,fx:EffectsSyste
   ];
   await Promise.all(drops.map((d,i)=>boulder(scene,tweens,fx,
     at.clone().addScaledVector(side,d.lane*0.42).addScaledVector(blow,d.depth*0.42),
-    blow,d.size,d.delay,i===drops.length-1,i)));
+    blow,d.size,d.delay,i===drops.length-1,i,onLand)));
 }
 
-async function boulder(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,target:T.Vector3,blow:T.Vector3,size:number,delay:number,last:boolean,index:number) {
+async function boulder(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,target:T.Vector3,blow:T.Vector3,size:number,delay:number,last:boolean,index:number,
+  onLand?:(at:T.Vector3,size:number,last:boolean)=>void) {
   // Weathered fieldstone shared with the monster boulder, not a faceted ball.
   const rock=fallingRock(index);
   const ground=target.clone().setY(Math.max(0.05,target.y-0.45));
@@ -460,10 +481,11 @@ async function boulder(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,target
   const spin=new T.Vector3(Math.random()*6-3,Math.random()*6-3,Math.random()*6-3);
   rock.visible=false;
   scene.add(rock);
-  let trail=0;
+  let trail=0, landed=false;
   try {
     await tweens.to({duration:0.5,delay,easing:Ease.linear,onUpdate:t=>{
       rock.visible=true;
+      landed=t>=1;
       // Accelerates as it falls.
       const k=t*t;
       rock.position.lerpVectors(start,ground,k);
@@ -478,6 +500,8 @@ async function boulder(scene:T.Scene,tweens:TweenManager,fx:EffectsSystem,target
   } finally {
     releaseFallingRock(rock);
   }
+  // A cancelled fall ends here too, and must stay silent.
+  if(landed) onLand?.(ground,size,last);
   const hit=ground.clone().setY(ground.y+0.08);
   fx.spawnBurst(hit,0x7d746a,Math.round(10+22*size),{speed:1.6+2.4*size,life:0.6,radius:0.1,gravity:7,size:0.05+0.04*size,rise:1.2});
   fx.spawnSmoke(hit,{count:Math.round(3+5*size),radius:0.2+0.3*size,scale:0.25+0.3*size,growth:2.4,life:1,speed:1.2+size,rise:0.18,color:0x9c8f7d,opacity:0.5});

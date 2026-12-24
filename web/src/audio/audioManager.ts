@@ -1,5 +1,7 @@
 import { AUDIO_URLS, DEATH_CRY_URLS } from "../assets/generated";
 import type { Faction, PieceKind } from "../core/types";
+import { CUES, DEATH_VOICES, type AttackCue, loadCreatures } from "./sfx";
+import { SfxKit } from "./sfx/kit";
 
 type SfxName = "place" | "capture" | "check" | "fanfare";
 type BedName = "ambience" | "score" | "tension";
@@ -48,6 +50,20 @@ export interface SpellOptions {
   duration?: number;
 }
 
+/** Placement of one attack cue (audio/sfx) in the mix. */
+export interface CueOptions {
+  /** -1 hard left … 1 hard right — where it happens on screen. */
+  pan?: number;
+  /** Relative loudness. */
+  volume?: number;
+  /** Seconds to wait before it sounds. */
+  delay?: number;
+  /** Seconds the visible action lasts (a flight, a charge). */
+  duration?: number;
+  /** 0..1: how heavy it is. */
+  weight?: number;
+}
+
 /** Placement of one melee-strike sound in the mix. */
 export interface StrikeSoundOptions {
   /** -1 hard left … 1 hard right — where the blow is on screen. */
@@ -78,6 +94,14 @@ export interface WoodTapOptions {
 const CRY_VOLUME = 0.85;
 /** Simultaneous voices — beyond this the mix turns to mush. */
 const MAX_VOICES = 3;
+/** Attack cues allowed to overlap; a volley's extra hits are dropped past this. */
+/**
+ * The capture sample is a 1.6 s bass thud, 14 dB over everything else in a kill
+ * at its own level. Each army has its own blows now, so it only sits under them.
+ */
+const SAMPLE_LEVEL: Partial<Record<SfxName, number>> = { capture: 0.16 };
+
+const MAX_CUES = 18;
 /**
  * The cries are generated as one-second takes, so nothing is time-stretched on
  * playback. This is only a safety net for a clip that comes back slightly long.
@@ -198,6 +222,8 @@ export class AudioManager {
   private voices = new Map<string, AudioBuffer>();
   private voiceLoads = new Map<string, Promise<void>>();
   private activeVoices = 0;
+  private activeCues = 0;
+  private cuesPrimed = false;
   private beds = new Map<BedName, Bed>();
   private noiseCache = new Map<string, AudioBuffer>();
   private muted = true;
@@ -218,7 +244,19 @@ export class AudioManager {
       this.ctx = new Ctor();
       this.master = this.ctx.createGain();
       this.master.gain.value = this.muted ? 0 : this.volume;
-      this.master.connect(this.ctx.destination);
+      // Kills stack a dozen layers. The limiter holds the peaks, and the gain
+      // before it takes back the make-up level the compressor adds.
+      const limiter = this.ctx.createDynamicsCompressor();
+      limiter.threshold.value = -3;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.002;
+      limiter.release.value = 0.12;
+      const trim = this.ctx.createGain();
+      trim.gain.value = 0.82;
+      this.master.connect(limiter);
+      limiter.connect(trim);
+      trim.connect(this.ctx.destination);
       this.bedBus = this.ctx.createGain();
       this.bedBus.gain.value = 1;
       this.bedBus.connect(this.master);
@@ -230,6 +268,33 @@ export class AudioManager {
     // Voices only matter on a capture, so they stream in behind the music
     // rather than holding up the first frame of the game.
     void this.primeDeathCries();
+    void loadCreatures(this.ctx);
+    this.primeCues();
+  }
+
+  /**
+   * Plays every cue once into nothing, one per idle moment. The first run of a
+   * cue bakes its samples and compiles its code (up to 27 ms), which would
+   * otherwise land on the frame of the first kill.
+   */
+  private primeCues(): void {
+    if (this.cuesPrimed) return;
+    this.cuesPrimed = true;
+    const cues = [...CUES.values()];
+    const idle = (job: () => void) =>
+      typeof requestIdleCallback === "function" ? requestIdleCallback(job, { timeout: 4000 }) : setTimeout(job, 60);
+    const next = () => {
+      const cue = cues.shift();
+      const ctx = this.ctx;
+      if (!cue || !ctx) return;
+      try {
+        cue(new SfxKit(ctx, ctx.createGain()), ctx.currentTime, { weight: 0.5 });
+      } catch (error) {
+        console.warn("[audio] a cue failed to warm up", error);
+      }
+      idle(next);
+    };
+    idle(next);
   }
 
   private async preload(): Promise<void> {
@@ -299,11 +364,60 @@ export class AudioManager {
     if (!buffer) return;
     const source = this.ctx.createBufferSource();
     const gain = this.ctx.createGain();
-    gain.gain.value = volume;
+    gain.gain.value = volume * (SAMPLE_LEVEL[name] ?? 1);
     source.buffer = buffer;
     source.connect(gain);
     gain.connect(this.master);
     source.start(0);
+  }
+
+  /**
+   * One attack sound (audio/sfx). Returns a stop that fades it out, for a beat
+   * cut short by an undo or a new game.
+   */
+  cue(name: AttackCue, options: CueOptions = {}): () => void {
+    return this.playCue(name, options);
+  }
+
+  /** True when this army dies in its own voice rather than a human cry. */
+  hasDeathVoice(army: string | undefined): army is keyof typeof DEATH_VOICES {
+    return !!army && army in DEATH_VOICES;
+  }
+
+  /** The dying voice of a robot, monster or dinosaur. */
+  deathVoice(army: keyof typeof DEATH_VOICES, kind: PieceKind, options: CueOptions = {}): () => void {
+    if (this.activeVoices >= MAX_VOICES) return () => undefined;
+    return this.playCue(`${army}/death-${kind}`, options, true);
+  }
+
+  private playCue(name: string, options: CueOptions, voice = false): () => void {
+    const cue = CUES.get(name);
+    if (!cue || !this.ctx || !this.master || this.muted || (!voice && this.activeCues >= MAX_CUES)) return () => undefined;
+    const ctx = this.ctx;
+    const bus = this.spellBus(options.pan ?? 0, 0.6);
+    bus.gain.value = options.volume ?? 1;
+    const at = ctx.currentTime + Math.max(0, options.delay ?? 0);
+    const end = cue(new SfxKit(ctx, bus), at, { duration: options.duration, weight: options.weight ?? 0.5 });
+    if (!voice) this.activeCues += 1;
+    if (voice) this.activeVoices += 1;
+    if (voice) this.duckBeds(0.55, Math.max(0, end - ctx.currentTime));
+    let live = true;
+    const release = () => {
+      if (!live) return;
+      live = false;
+      if (!voice) this.activeCues = Math.max(0, this.activeCues - 1);
+      if (voice) this.activeVoices = Math.max(0, this.activeVoices - 1);
+      bus.disconnect();
+    };
+    const timer = setTimeout(release, Math.max(0, end - ctx.currentTime) * 1000 + 200);
+    return () => {
+      if (!live) return;
+      clearTimeout(timer);
+      const now = ctx.currentTime;
+      bus.gain.setValueAtTime(bus.gain.value, now);
+      bus.gain.linearRampToValueAtTime(0, now + 0.06);
+      setTimeout(release, 120);
+    };
   }
 
   /** Pulls score and ambience down for a beat so a voice cuts through. */
@@ -625,6 +739,7 @@ export class AudioManager {
       const ringGain = ctx.createGain();
       ring.type = "triangle";
       ring.frequency.setValueAtTime(voice.ringHz * jitter, when);
+      ringGain.gain.setValueAtTime(0.0001, when);
       ringGain.gain.setValueAtTime(0.0001, when + 0.008);
       ringGain.gain.exponentialRampToValueAtTime(voice.ring, when + 0.016);
       ringGain.gain.exponentialRampToValueAtTime(0.0001, when + 0.16);
@@ -764,6 +879,7 @@ export class AudioManager {
     body.frequency.setValueAtTime(2600, when);
     body.frequency.exponentialRampToValueAtTime(520, when + 0.8);
     const fireGain = ctx.createGain();
+    fireGain.gain.setValueAtTime(0.0001, when);
     fireGain.gain.setValueAtTime(level * 0.5, when + 0.02);
     fireGain.gain.exponentialRampToValueAtTime(0.0001, when + 0.9);
     fire.connect(body);
@@ -815,7 +931,7 @@ export class AudioManager {
     gustGain.gain.exponentialRampToValueAtTime(0.0001, when + span + 0.1);
     gust.connect(gustGain);
     gustGain.connect(bus);
-    gust.start(when + span * 0.28);
+    gust.start(when + span * 0.3);
     gust.stop(when + span + 0.16);
   }
 
@@ -878,7 +994,8 @@ export class AudioManager {
     rubble.connect(grit);
     grit.connect(rubbleGain);
     rubbleGain.connect(bus);
-    rubble.start(when + 0.04);
+    // Not before its gain is scheduled: until then the noise plays at full level.
+    rubble.start(when + 0.05);
 
     this.duckBeds(0.7, 0.7);
   }
@@ -1259,6 +1376,8 @@ export class AudioManager {
     this.voices.clear();
     this.voiceLoads.clear();
     this.activeVoices = 0;
+    this.activeCues = 0;
+    this.cuesPrimed = false;
     this.bedBus = null;
     void this.ctx?.close();
     this.ctx = null;

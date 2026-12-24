@@ -13,6 +13,38 @@ import type { ArenaLook } from "./arena";
 import { ARENA_LOOKS, DEFAULT_ARENA } from "./arena";
 import { QUALITY_SETTINGS, type QualityPreset } from "./quality";
 
+/** Half the board with its frame and the figures that lean over it, and the tallest of them. */
+const BOARD_REACH = 5.2, FIGURE_TOP = 2.2;
+const corner = new THREE.Vector3();
+
+/** View depth of the farthest corner of the board: everything a player needs to see is nearer than this. */
+export function boardFarDepth(camera: THREE.Camera): number {
+  camera.updateMatrixWorld();
+  let far = 0;
+  for (const x of [-BOARD_REACH, BOARD_REACH])
+    for (const z of [-BOARD_REACH, BOARD_REACH])
+      for (const y of [0, FIGURE_TOP]) far = Math.max(far, -corner.set(x, y, z).applyMatrix4(camera.matrixWorldInverse).z);
+  return far;
+}
+
+const BOKEH_FACTOR = "float factor = ( focus + viewZ );";
+
+/**
+ * Keeps depth of field off the board. Three's pass blurs everything away from one
+ * focus distance, so on high and ultra the far rank, or after a checkmate dolly
+ * nearly every piece, went out of focus. Only what lies behind `focus` blurs now.
+ */
+export function sceneryOnlyBokeh(bokeh: BokehPass): void {
+  const material = bokeh.materialBokeh;
+  if (!material.fragmentShader.includes(BOKEH_FACTOR)) {
+    // An unknown shader could blur the pieces again: no blur is the safe reading.
+    (bokeh.uniforms as unknown as Record<string, { value: number }>).maxblur.value = 0;
+    return;
+  }
+  material.fragmentShader = material.fragmentShader.replace(BOKEH_FACTOR, "float factor = min( focus + viewZ, 0.0 );");
+  material.needsUpdate = true;
+}
+
 /** Most a single pixel adds to the bloom, above the threshold (linear light). */
 export const BLOOM_EXCESS_CAP = 1.0;
 
@@ -234,8 +266,9 @@ export class PostFX {
     }
 
     if (settings.dof) {
-      const bokeh = new BokehPass(this.scene, this.camera, { focus: 11, aperture: 0.0016, maxblur: 0.008 });
-      bokeh.enabled = false;
+      const bokeh = new BokehPass(this.scene, this.camera, { focus: 11, aperture: 0.0016, maxblur: 0.006 });
+      sceneryOnlyBokeh(bokeh);
+      bokeh.enabled = this.cinematic;
       composer.addPass(bokeh);
       this.bokehPass = bokeh;
     }
@@ -288,13 +321,10 @@ export class PostFX {
     uniforms.uStrength.value = this.grade.strength;
   }
 
-  /** Enables depth of field for the intro, promotion picker and checkmate dolly. */
-  setCinematic(active: boolean, focus = 11): void {
+  /** Softens the scenery behind the board for the intro, showcase, promotion picker and checkmate dolly. */
+  setCinematic(active: boolean): void {
     this.cinematic = active;
-    if (!this.bokehPass) return;
-    this.bokehPass.enabled = active;
-    const uniforms = this.bokehPass.uniforms as unknown as Record<string, { value: number }>;
-    if (uniforms.focus) uniforms.focus.value = focus;
+    if (this.bokehPass) this.bokehPass.enabled = active;
   }
 
   get isCinematic(): boolean {
@@ -325,6 +355,9 @@ export class PostFX {
     }
     if (this.composer) {
       try {
+        if (this.bokehPass?.enabled) {
+          (this.bokehPass.uniforms as unknown as Record<string, { value: number }>).focus.value = boardFarDepth(this.camera);
+        }
         // The crests skip the composer: bloom and the grade made them glow.
         this.camera.layers.disable(OVERLAY_LAYER);
         this.composer.render(delta);

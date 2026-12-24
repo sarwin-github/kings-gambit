@@ -146,6 +146,8 @@ export interface FallingSpikesOptions {
   particles?: number;
   /** Each landing, with how hard it hit (0..1): for the camera. */
   onImpact?: (strength: number) => void;
+  /** Moments to be heard, where, and how many seconds each lasts (0: a blow). Cues "monsters/n-*". */
+  onSound?: (moment: "fall" | "stab" | "hit" | "crumble", at: T.Vector3, seconds: number) => void;
 }
 
 const UP = new T.Vector3(0, 1, 0);
@@ -236,7 +238,7 @@ export function fallingSpikes(o: FallingSpikesOptions): Promise<boolean> {
   scene.add(shadow, spikes, chips.mesh);
 
   let now = 0, last = 0, nextGrit = 0.08;
-  let struck = false;
+  let struck = false, falling = false, crumbling = false;
   let resolveImpact: (hit: boolean) => void = () => undefined;
   const impact = new Promise<boolean>((resolve) => (resolveImpact = resolve));
 
@@ -253,6 +255,11 @@ export function fallingSpikes(o: FallingSpikesOptions): Promise<boolean> {
   const step = () => {
     const dt = Math.min(0.05, Math.max(0, now - last));
     last = now;
+
+    if (!falling) {
+      falling = true;
+      o.onSound?.("fall", ground, Math.max(0, impactAt - now));
+    }
 
     // The telegraph: a shadow gathering on the square, grit dancing at its rim.
     const gather = smoothstep(now, 0, Math.max(0.05, firstLand));
@@ -283,6 +290,7 @@ export function fallingSpikes(o: FallingSpikesOptions): Promise<boolean> {
           sA.set(-sD.x, 0.6, -sD.z);
           chips.spray(random, sT, kill ? 7 : 3, sA, kill ? 2.4 : 1.7, now, kill ? 0.05 : 0.035);
           o.onImpact?.(kill ? 0.45 : 0.12);
+          o.onSound?.(kill ? "hit" : "stab", ground, 0);
           if (kill && !struck) {
             struck = true;
             sT.set(ground.x, floor + 0.55, ground.z);
@@ -299,6 +307,10 @@ export function fallingSpikes(o: FallingSpikesOptions): Promise<boolean> {
         if (sunk > 0) {
           if (!rig.crumbled[i]) {
             rig.crumbled[i] = 1;
+            if (!crumbling) {
+              crumbling = true;
+              o.onSound?.("crumble", ground, Math.max(0, end - now));
+            }
             sT.set(rig.rest[k], floor, rig.rest[k + 2]).addScaledVector(sD, -rig.length[i] * 0.45);
             chips.spray(random, sT, 3, UP, 1.1, now, 0.03, 0.12);
             fx.spawnBurst(sT, 0xd8c9a4, 6, { speed: 0.8, life: 0.5, radius: 0.08, gravity: 5, size: 0.04 });

@@ -2,6 +2,17 @@
 
 Third-party assets used by King's Gambit. The in-game list is `web/src/ui/Credits.tsx` (main menu, "Credits"); keep both in step.
 
+## Sounds
+
+All CC0 (public domain): no credit is required, but the authors have our thanks. `web/tools/bake-creatures.mjs` slows, layers and levels them into `web/public/audio/creatures.mp3`, the dinosaur and monster voices. Every other attack sound is synthesised in `web/src/audio/sfx/`.
+
+| Recording | Author | Source |
+| --- | --- | --- |
+| T-Rex Calls | CaveboyTup | https://opengameart.org/content/t-rex-calls |
+| Small Dino Raspy Calls | CaveboyTup | https://opengameart.org/content/small-dino-raspy-calls |
+| 80 CC0 creature SFX | rubberduck | https://opengameart.org/content/80-cc0-creature-sfx |
+| 80 CC0 creature SFX #2 | rubberduck | https://opengameart.org/content/80-cc0-creture-sfx-2 |
+
 ## 3D models
 
 All four are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The files in `web/public/models/dinosaurs/` are modified versions.

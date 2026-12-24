@@ -7,11 +7,16 @@ const up = new T.Vector3(0,1,0);
 const smooth = T.MathUtils.smoothstep;
 type Rank = Exclude<PieceKind, "n">;
 
+export interface VolleyHooks {
+  /** A round or rocket ahead of the killing one strikes (pawn, rook). The last one is the volley resolving. */
+  onHit?: (at:T.Vector3, index:number) => void;
+}
+
 // All temporary geometry belongs to one tween. Cancelling resolves the
 // promise without crossing the hit frame, even partway through a salvo.
 export async function robotVolley(scene:T.Scene, clock:TweenManager, fx:EffectsSystem,
   rank:Rank, figure:T.Object3D, fallback:T.Vector3, target:T.Vector3,
-  report:(at:T.Vector3)=>void) {
+  report:(at:T.Vector3)=>void, hooks:VolleyHooks={}) {
   const group = new T.Group();
   scene.add(group);
   const mesh = (geometry:T.BufferGeometry, color:number, glow=true) => {
@@ -65,6 +70,7 @@ export async function robotVolley(scene:T.Scene, clock:TweenManager, fx:EffectsS
       if (u>=1) {
         shot.spent = true;
         sparks(shot.hit);
+        if (i<rounds.length-1) hooks.onHit?.(shot.hit.clone(),i);
       } else line(shot.tracer,shot.start.clone().lerp(shot.hit,Math.max(0,u-0.24)),
         shot.start.clone().lerp(shot.hit,u),0.014);
     });
@@ -106,6 +112,7 @@ export async function robotVolley(scene:T.Scene, clock:TweenManager, fx:EffectsS
         rocket.spent = true;
         sparks(at);
         fx.spawnFlash(at,1.1,0.13);
+        if (i<rockets.length-1) hooks.onHit?.(at.clone(),i);
       }
     });
   } else if (rank === "q") {

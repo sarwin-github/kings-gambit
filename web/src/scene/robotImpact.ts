@@ -46,8 +46,10 @@ export function robotImpact(o: {
 
   // The hit itself: sound, flash, shake.
   audio.play("capture", Math.min(1, 0.7 + 0.2 * force));
-  audio.impactBoom({ pan: o.pan, timbre: "machine", volume: 0.35 + 0.25 * force });
-  if (force > 1.2) audio.groundSlam({ pan: o.pan, volume: 0.55 + 0.3 * (force - 1.2) });
+  audio.impactBoom({ pan: o.pan, timbre: "machine", volume: 0.26 + 0.13 * force });
+  // The weapon's own voice (audio/sfx/robots) over the boom, which leaves it room.
+  audio.cue(`robots/${rank}-kill`, { pan: o.pan });
+  if (force > 1.2) audio.groundSlam({ pan: o.pan, volume: 0.24 + 0.2 * (force - 1.2) });
   fx.spawnFlash(at, 1.8 + 1.1 * force, 0.22);
   o.shake(0.16 + 0.28 * force);
 
@@ -84,7 +86,7 @@ export function robotImpact(o: {
       done = true;
       fx.spawnFlash(spot, 0.9 + 0.35 * force, 0.16);
       fx.spawnBurst(spot, recipe.color, count(0.22), { speed: 2.6, life: 0.4, radius: 0.04, gravity: 5, size: 0.04 });
-      audio.impactBoom({ pan: o.pan, timbre: "machine", volume: 0.14 + 0.06 * force });
+      audio.cue("robots/x-pop", { pan: o.pan, volume: 0.65 + 0.2 * force });
       o.shake(0.08 + 0.05 * force);
     } });
   }

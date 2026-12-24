@@ -391,6 +391,8 @@ export interface BoulderThrowOptions {
   clip: number;
   /** Capture particle budget (quality preset). */
   particles?: number;
+  /** Moments to be heard, where, and how many seconds each lasts (0: a blow). Cues "monsters/r-*". */
+  onSound?: (moment: "heave" | "flight" | "hit" | "roll", at: T.Vector3, seconds: number) => void;
 }
 
 const UP = new T.Vector3(0, 1, 0);
@@ -515,6 +517,7 @@ export function boulderThrow(o: BoulderThrowOptions): Promise<boolean> {
       const rise = smoothstep(now, grabAt * 0.25, grabAt);
       if (!ripped && now >= grabAt * 0.25) {
         ripped = true;
+        o.onSound?.("heave", spot, Math.max(0, releaseAt - now));
         dust(spot, 0.55);
         spray(s2.copy(spot).setY(floor + 0.02), 7, UP, 1.6, now, radius * 0.22);
       }
@@ -544,6 +547,7 @@ export function boulderThrow(o: BoulderThrowOptions): Promise<boolean> {
         ({ flight, height: arc } = boulderArc(across));
         impactAt = releaseAt + flight;
         end = impactAt + 1.55;
+        o.onSound?.("flight", from, flight);
       }
       const s = Math.min(1, (now - releaseAt) / flight);
       rock.position.lerpVectors(from, target, s);
@@ -553,6 +557,7 @@ export function boulderThrow(o: BoulderThrowOptions): Promise<boolean> {
       rock.quaternion.premultiply(sQ.setFromAxisAngle(sA, 7.5 * dt));
       if (s >= 1) {
         struck = true;
+        o.onSound?.("hit", rock.position, 0);
         resolveImpact(true);
         // On the body: chips burst off the face, dust bursts off the victim.
         spray(rock.position, Math.min(14, 6 + Math.round(particles / 6)), s1.copy(toward).negate().setY(0.4), 2.6, now, radius * 0.3);
@@ -570,7 +575,10 @@ export function boulderThrow(o: BoulderThrowOptions): Promise<boolean> {
         if (velocity.y < -0.8 && bounces < 2) {
           bounces += 1;
           dust(rock.position, bounces === 1 ? 1 : 0.4);
-          if (bounces === 1) spray(rock.position, 8, UP, 1.8, now, radius * 0.26);
+          if (bounces === 1) {
+            spray(rock.position, 8, UP, 1.8, now, radius * 0.26);
+            o.onSound?.("roll", rock.position, Math.max(0, end - 0.45 - now));
+          }
           velocity.y *= -0.26;
           velocity.x *= 0.8;
           velocity.z *= 0.8;

@@ -37,6 +37,8 @@ const SIZE = 1.4;
 export interface KnifeHooks {
   /** Override the clip's playing length (seconds); defaults to KNIFE_THROW.seconds. */
   clip?: number;
+  /** A knife starts to form in a fist, DRAW seconds before it is thrown. */
+  onDraw?: (at: T.Vector3, hand: "R" | "L") => void;
   /** A knife leaves a fist. */
   onRelease?: (at: T.Vector3, hand: "R" | "L") => void;
   /** A knife strikes; `killing` is the last one, which also gets `report`. */
@@ -187,6 +189,7 @@ export async function robotKnives(scene: T.Scene, clock: TweenManager, fx: Effec
       flight: KNIFE_THROW.flight * clip,
       start: null as T.Vector3 | null,
       bend: new T.Vector3(),
+      drawn: false,
       struck: -1,
     };
   });
@@ -211,6 +214,10 @@ export async function robotKnives(scene: T.Scene, clock: TweenManager, fx: Effec
       if (now < k.release) {
         const grow = smooth(now, k.release - DRAW, k.release - DRAW * 0.4);
         const hand = fist(k.hand);
+        if (!k.drawn) {
+          k.drawn = true;
+          hooks.onDraw?.(hand.clone(), k.hand);
+        }
         const elbow = fists[k.hand]?.getWorldPosition(new T.Vector3()) ?? fallback;
         k.body.visible = true;
         k.body.position.copy(hand);

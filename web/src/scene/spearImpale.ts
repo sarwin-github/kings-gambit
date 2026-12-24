@@ -56,6 +56,8 @@ export interface SpearImpaleOptions {
   fluid?: Fluid;
   /** Capture particle budget of the quality preset. */
   particles?: number;
+  /** The spear leaves the hand; it strikes `seconds` later (for the flight's sound). */
+  onThrow?: (at: T.Vector3, seconds: number) => void;
 }
 
 /** When the hit lands after the throw, the knight is handed its spear again. */
@@ -466,6 +468,7 @@ export async function spearImpale(o: SpearImpaleOptions): Promise<boolean> {
   let landed = false;
   held.visible = false;
   scene.add(spear);
+  o.onThrow?.(tipStart, duration);
   try {
     await tweens.to({
       duration,

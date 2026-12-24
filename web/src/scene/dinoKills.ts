@@ -24,6 +24,7 @@ import * as THREE from "three";
 import type { PieceKind, SquareId } from "../core/types";
 import type { Army } from "../core/armies";
 import { audio } from "../audio/audioManager";
+import type { AttackCue } from "../audio/sfx";
 import { BOARD_TOP, TILE } from "./board";
 import type { PieceView } from "./pieces";
 import type { EffectsSystem, ShakeSystem } from "./effects";
@@ -211,6 +212,92 @@ export function fightBackPlan(counter: { duration: number; impact: number } | nu
   return { contact, answer: contact + 0.26 };
 }
 
+// ------------------------------------------------------------------ the sounds (pure)
+
+type DinoCue = Extract<AttackCue, `dinosaurs/${string}`>;
+
+/** What each contact sounds like (audio/sfx/dinosaurs.ts). A beat a rank does not list makes only the scene's thud. */
+const CONTACT_CUES: Record<PieceKind, Partial<Record<DinoBeatKind, DinoCue>>> = {
+  k: { tail: "dinosaurs/k-tail", bite: "dinosaurs/k-bite" },
+  q: { tail: "dinosaurs/q-tail", bite: "dinosaurs/q-bite" },
+  r: { horn: "dinosaurs/r-horn" },
+  n: { land: "dinosaurs/n-land", claw: "dinosaurs/n-claw", kick: "dinosaurs/n-claw", bite: "dinosaurs/n-bite" },
+  b: { peck: "dinosaurs/b-peck", kick: "dinosaurs/b-kick" },
+  p: { land: "dinosaurs/p-land", claw: "dinosaurs/p-claw" },
+};
+
+/** The air moved on the way to a contact, and how long before it the swing is heard. */
+const SWING_CUES: Record<PieceKind, Partial<Record<DinoBeatKind, { cue: DinoCue; lead: number }>>> = {
+  k: { tail: { cue: "dinosaurs/k-swing", lead: 0.34 } },
+  q: { tail: { cue: "dinosaurs/q-swing", lead: 0.28 } },
+  r: { horn: { cue: "dinosaurs/r-swing", lead: 0.22 } },
+  n: { claw: { cue: "dinosaurs/n-swing", lead: 0.16 }, kick: { cue: "dinosaurs/n-swing", lead: 0.16 } },
+  b: { kick: { cue: "dinosaurs/b-swing", lead: 0.18 } },
+  p: {},
+};
+
+/** The cue of a contact; the pawn's killing rake goes deeper than its first. */
+export function contactCue(kind: PieceKind, beat: { kind: DinoBeatKind; kill: boolean }): DinoCue | null {
+  if (beat.kill && kind === "p") return "dinosaurs/p-finish";
+  return CONTACT_CUES[kind][beat.kind] ?? (beat.kill ? CONTACT_CUES[kind][FINISHER[kind]] ?? null : null);
+}
+
+/** A sound of the combo that starts at `t` (playing seconds) and, when it has one, peaks at `to`. */
+export interface DinoSound {
+  t: number;
+  to?: number;
+  cue: DinoCue;
+}
+
+/**
+ * Everything heard before a contact: the rank's call, the leap, the swings and the big theropods' feet.
+ * The contacts themselves sound as their beats land ({@link contactCue}).
+ */
+export function dinoSounds(kind: PieceKind, plan: DinoKillPlan): DinoSound[] {
+  const sounds: DinoSound[] = [];
+  const add = (cue: DinoCue, t: number, to?: number) => sounds.push(to === undefined ? { t: Math.max(0, t), cue } : { t: Math.max(0, t), to, cue });
+  const first = plan.beats[0]?.t ?? plan.impact;
+  if (kind === "k" || kind === "q") {
+    // Shut-mouthed through the spin, then a bellow while the jaws gape, bitten off on the contact.
+    const gape = plan.impact * 0.77;
+    if (plan.source === "kill") {
+      add(`dinosaurs/${kind}-call`, 0, gape);
+      // The feet of the turn and the lunge, as fractions of the clip's bite (dinoMotion.ts, stepL and stepR).
+      for (const step of [0.78, 1.34, 1.52, 1.92]) add(`dinosaurs/${kind}-step`, (plan.impact * step) / 1.98);
+    }
+    add(`dinosaurs/${kind}-bellow`, gape, plan.impact);
+  } else if (kind === "r") add("dinosaurs/r-call", 0, plan.impact);
+  else if (kind === "b") add("dinosaurs/b-call", 0, first);
+  const landing = plan.pin?.from ?? plan.beats.find((b) => b.kind === "land")?.t;
+  if (kind === "n" || kind === "p") {
+    const off = plan.travel?.from ?? (landing ?? first) * 0.5;
+    add(`dinosaurs/${kind}-call`, kind === "n" ? off - 0.3 : 0, off);
+    if (landing !== undefined) add(kind === "n" ? "dinosaurs/n-leap" : "dinosaurs/p-glide", off, landing);
+  }
+  for (const beat of plan.beats) {
+    const swing = SWING_CUES[kind][beat.kind];
+    if (swing) add(swing.cue, beat.t - swing.lead, beat.t);
+  }
+  return sounds.sort((a, b) => a.t - b.t);
+}
+
+/** The big ones' march, as SceneEngine.glide paces it (its GAITS): steps a tile and steps a second. */
+const HEAVY_GAIT: Partial<Record<PieceKind, { cue: DinoCue; perTile: number; cadence: number }>> = {
+  k: { cue: "dinosaurs/k-step", perTile: 1.55, cadence: 1.85 },
+  q: { cue: "dinosaurs/q-step", perTile: 1.7, cadence: 2.1 },
+  r: { cue: "dinosaurs/r-gallop", perTile: 1.5, cadence: 1.95 },
+};
+
+/** How many steps glide() takes over `distance` (world units); `own` is the clip's own step length, if it has one. */
+export function heavySteps(kind: PieceKind, distance: number, hurry: number, own: number | null): number {
+  const gait = HEAVY_GAIT[kind];
+  if (!gait) return 0;
+  const steps = Math.max(2, Math.round(Math.max(0.6, distance / TILE) * gait.perTile));
+  if (!own) return steps;
+  const time = THREE.MathUtils.clamp(steps / (gait.cadence * hurry), 0.34, 0.95);
+  return Math.max(steps, Math.min(Math.round(distance / own), Math.round(time * 6)));
+}
+
 // ------------------------------------------------------------------ bones
 
 /**
@@ -316,21 +403,21 @@ interface RankLook {
   wind: number;
   /** Weight of the kill (flash, board hit, detonation). */
   power: number;
-  /** Swing weight for the whooshes. */
-  heft: number;
   /** Contact gap past the jaw or horn, in tiles, when the clip gives no `reach`. */
   gap: number;
   /** Pounce or dive: extra tiles of stand-off the leap covers. */
   leap: number;
+  /** Least stand-off in tiles: a long stride keeps its feet off the victim's square. */
+  clear?: number;
 }
 
 const LOOKS: Record<PieceKind, RankLook> = {
-  p: { zoom: 5.5, charge: 1.4, wind: 0.1, power: 1, heft: 0.1, gap: 0.12, leap: 0.55 },
-  n: { zoom: 7.2, charge: 1.75, wind: 0.08, power: 1.35, heft: 0.3, gap: 0.12, leap: 0.6 },
-  b: { zoom: 6, charge: 1.35, wind: 0.14, power: 1.15, heft: 0.2, gap: 0.14, leap: 0 },
-  r: { zoom: 8.6, charge: 1.6, wind: 0.18, power: 1.8, heft: 0.95, gap: 0.1, leap: 0 },
-  q: { zoom: 8, charge: 1.3, wind: 0.2, power: 1.6, heft: 0.6, gap: 0.16, leap: 0 },
-  k: { zoom: 9, charge: 1.15, wind: 0.24, power: 2, heft: 0.85, gap: 0.16, leap: 0 },
+  p: { zoom: 5.5, charge: 1.4, wind: 0.1, power: 1, gap: 0.12, leap: 0.55 },
+  n: { zoom: 7.2, charge: 1.75, wind: 0.08, power: 1.35, gap: 0.12, leap: 0.6 },
+  b: { zoom: 6, charge: 1.35, wind: 0.14, power: 1.15, gap: 0.14, leap: 0 },
+  r: { zoom: 8.6, charge: 1.6, wind: 0.18, power: 1.8, gap: 0.1, leap: 0 },
+  q: { zoom: 8, charge: 1.3, wind: 0.2, power: 1.6, gap: 0.16, leap: 0, clear: 1.2 },
+  k: { zoom: 9, charge: 1.15, wind: 0.24, power: 2, gap: 0.16, leap: 0, clear: 1.25 },
 };
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -371,9 +458,17 @@ function headReach(piece: PieceView, dir: THREE.Vector3): number {
   return THREE.MathUtils.clamp(head.sub(piece.container.position).setY(0).dot(dir), TILE * 0.12, TILE * 0.95);
 }
 
-/** World units per rig unit (the Hips' parent scale), as the march's step length reads it. */
-function rigScale(piece: PieceView): number {
-  const hips = findBone(piece.visual, "Hips");
+/**
+ * World units per rig unit, the unit a kill clip's `reach` and `travel` are authored in:
+ * the procedural Hips' parent scale, as the march's step length reads it. A model rank
+ * plays those clips on its DinoRoot (dinoModels.ts), so the scale is read there. Its own
+ * skeleton sits under the model's fit, and reading that (the Carnotaurus' pelvis is at
+ * 0.12) put the queen's stand-off on the victim's own square.
+ */
+export function rigScale(visual: THREE.Object3D): number {
+  const root = visual.getObjectByName("DinoRoot");
+  if (root) return (root.parent ?? root).getWorldScale(new THREE.Vector3()).x;
+  const hips = findBone(visual, "Hips");
   return hips?.parent ? hips.parent.getWorldScale(new THREE.Vector3()).x : 1;
 }
 
@@ -397,6 +492,33 @@ function clipLeaps(clip: THREE.AnimationClip | undefined, scale: number): boolea
  */
 function tip(piece: PieceView, axis: THREE.Vector3, angle: number): void {
   piece.container.quaternion.setFromAxisAngle(axis, angle);
+}
+
+/**
+ * A march with the weight of a big dinosaur under it: each step of the glide
+ * lands a heavy footfall, and the Triceratops' come harder as its charge builds.
+ */
+async function tread(stage: DinoStage, piece: PieceView, from: THREE.Vector3, to: THREE.Vector3, hurry: number, volume: number, march: Promise<void>): Promise<void> {
+  const gait = HEAVY_GAIT[piece.kind];
+  const span = from.distanceTo(to);
+  if (!gait || span < 0.05) return march;
+  const start = from.clone();
+  const steps = heavySteps(piece.kind, span, hurry, piece.hasClip("walk") ? piece.marchStepLength("walk") : null);
+  let next = 0.34;
+  const hook: PoseHook = () => {
+    const at = piece.container.position;
+    const walked = Math.min(1, Math.hypot(at.x - start.x, at.z - start.z) / span);
+    // One footfall a frame: a dropped frame never stacks them.
+    if (walked * steps < next || next > steps) return;
+    while (walked * steps >= next) next += 1;
+    audio.cue(gait.cue, { pan: stage.pan(at), volume: volume * (piece.kind === "r" ? 0.6 + 0.5 * walked : 1), weight: piece.kind === "r" ? 0.25 + 0.6 * walked : 0.5 });
+  };
+  stage.hooks.add(hook);
+  try {
+    await march;
+  } finally {
+    stage.hooks.delete(hook);
+  }
 }
 
 /** The whole dinosaur capture. */
@@ -443,8 +565,9 @@ async function stageKill(stage: DinoStage, call: DinoKillCall): Promise<void> {
   // the jaw (or horns) plus a body's width. The pounce and the dive start
   // further out and cover the rest in the air (the clip's `travel`).
   const authored = readKillData(attacker.clipData("kill"));
-  const scale = rigScale(attacker);
-  const contact = authored?.reach ? authored.reach * scale : headReach(attacker, direction) + TILE * look.gap;
+  const scale = rigScale(attacker.visual);
+  const clear = TILE * (look.clear ?? 0);
+  const contact = Math.max(clear, authored?.reach ? authored.reach * scale : headReach(attacker, direction) + TILE * look.gap);
   const total = victimSpot.clone().sub(from).setY(0).length();
   const wantLeap = authored ? (authored.travel?.dist ?? 0) * scale : look.leap * TILE;
   const leap = Math.min(wantLeap, Math.max(0, total - contact - TILE * 0.2));
@@ -467,7 +590,7 @@ async function stageKill(stage: DinoStage, call: DinoKillCall): Promise<void> {
 
   // The charge (the rook's is a real charge) and the victim turning to meet it.
   await Promise.all([
-    stage.glide(attacker, from, standoff, kind === "n", look.charge),
+    tread(stage, attacker, from, standoff, look.charge, 1, stage.glide(attacker, from, standoff, kind === "n", look.charge)),
     victim.turnTowards(standoff, tweens, 0.3),
   ]);
   if (!live()) return;
@@ -493,20 +616,15 @@ async function stageKill(stage: DinoStage, call: DinoKillCall): Promise<void> {
   const attackShot = killShot ? null : attacker.hasClip("attack") ? attacker.playAttack() : null;
   const plan = planDinoKill(kind, killShot, attackShot);
   // The clip knows its own reach; otherwise the stand-off measured off the head stands.
-  const contactAt = victimSpot.clone().addScaledVector(blow, -(plan.reach !== null ? plan.reach * scale : contact));
+  const contactAt = victimSpot.clone().addScaledVector(blow, -(plan.reach !== null ? Math.max(clear, plan.reach * scale) : contact));
   contactAt.y = to.y;
 
   const state = new VictimState(victim, blow, across);
   const tail = findBone(attacker.visual, "Tail7");
-  // Whooshes and trails are scheduled up front so they lead their contacts.
-  for (const beat of plan.beats) {
-    const lead = Math.max(0, beat.t - 0.18);
-    if (beat.kind === "tail") {
-      audio.bladeWhoosh({ pan: stage.pan(victimSpot), volume: 0.8, weight: 0.9, delay: lead });
-    } else if (beat.kind === "claw" || beat.kind === "kick" || beat.kind === "horn" || beat.kind === "bite") {
-      audio.bladeWhoosh({ pan: stage.pan(victimSpot), volume: beat.kind === "bite" ? 0.45 : 0.55, weight: look.heft * 0.6, delay: lead });
-    }
-  }
+  // The call, the leap and the swings start on the combo's own clock, so a hit-stop never pulls them off their contacts.
+  const sounds = dinoSounds(kind, plan);
+  const voices: (() => void)[] = [];
+  let heard = 0;
 
   // Travel during the combo: a pounce or dive flies the gap to the landing; any
   // other combo closes (or opens) the gap to its contact distance before the first blow.
@@ -556,6 +674,10 @@ async function stageKill(stage: DinoStage, call: DinoKillCall): Promise<void> {
         }
         ride.update(now);
       }
+      while (heard < sounds.length && sounds[heard].t <= now + 1e-4) {
+        const sound = sounds[heard++];
+        voices.push(audio.cue(sound.cue, { pan: stage.pan(attacker.container.position), duration: sound.to === undefined ? undefined : sound.to - now }));
+      }
       while (fired < plan.beats.length && plan.beats[fired].t <= now + 1e-4) {
         const beat = plan.beats[fired++];
         if (beat.kill) continue; // the kill lands below, with the detonation
@@ -572,6 +694,8 @@ async function stageKill(stage: DinoStage, call: DinoKillCall): Promise<void> {
     if (travels) attacker.container.position.set(contactAt.x, to.y, contactAt.z);
     await landKill(stage, call, plan, state, ride, blow, segment, live, () => zoomTo(0, 0.45));
   } finally {
+    // Cut short: nobody goes on bellowing over the next position.
+    if (!stage.live()) for (const stop of voices) stop();
     ride?.abort();
     attacker.setAirborne(false);
   }
@@ -606,14 +730,16 @@ async function landKill(
   stage.freeze(Math.min(0.15, 0.05 + 0.04 * weight));
   shake.punch(impactAt.clone().sub(stage.camera.position).normalize(), 0.045 * weight, 1.4 * weight);
   shake.add(Math.min(0.9, 0.4 * look.power));
-  audio.impactBoom({ pan: stage.pan(impactAt), volume: Math.min(1.1, 0.5 + 0.25 * weight), weight: Math.min(1, weight / 2.2), timbre: "earth" });
+  audio.impactBoom({ pan: stage.pan(impactAt), volume: Math.min(0.55, 0.25 + 0.12 * weight), weight: Math.min(0.6, weight / 2.2), timbre: "earth" });
   audio.play("capture", Math.min(1, 0.7 * look.power));
+  const struck = contactCue(kind, killBeat);
+  if (struck) audio.cue(struck, { pan: stage.pan(impactAt) });
   const { gore, spark } = goreFor(victimArmy);
   effects.spawnBurst(impactAt, gore, 26, { speed: 2.2, life: 0.65, gravity: 6, size: 0.06, radius: 0.08 });
   if (spark) effects.spawnBurst(impactAt, spark, 14, { speed: 2.6, life: 0.3, size: 0.04 });
   stage.bleed(victimSpot.clone().setY(BOARD_TOP), blow, victimArmy);
   kickDust(stage, victimSpot, 0.5 + 0.2 * look.power, blow);
-  if (kind === "k" || kind === "r") audio.groundSlam({ pan: stage.pan(victimSpot), volume: Math.min(1, look.power * 0.45) });
+  if (kind === "k" || kind === "r") audio.groundSlam({ pan: stage.pan(victimSpot), volume: Math.min(0.4, look.power * 0.22) });
 
   let fall: Promise<void> | null = null;
   let end = plan.impact;
@@ -634,7 +760,7 @@ async function landKill(
   // The body coming down: a heavy thud and dust rolling off it.
   void hold(Math.min(0.55, victim.displayedHeight * 0.4)).then(() => {
     if (!victim.container.parent || stage.disposed()) return;
-    audio.bodyFall(Math.min(1, 0.5 + 0.3 * victim.displayedHeight));
+    audio.bodyFall(Math.min(0.55, 0.25 + 0.17 * victim.displayedHeight));
     kickDust(stage, victim.container.position, 0.45 + 0.25 * Math.min(1.4, victim.displayedHeight), blow);
   });
   const recovery = Math.min(0.45, Math.max(0, plan.duration - end));
@@ -650,7 +776,7 @@ async function landKill(
   if (stage.disposed() || !attacker.container.parent) return;
   const here = attacker.container.position.clone();
   const goal = home ?? to;
-  if (here.distanceTo(goal) > 0.04) await stage.glide(attacker, here, goal, false, 1.5);
+  if (here.distanceTo(goal) > 0.04) await tread(stage, attacker, here, goal, 1.5, 0.6, stage.glide(attacker, here, goal, false, 1.5));
   audio.play("place", 0.5);
 }
 
@@ -667,6 +793,7 @@ async function carcass(stage: DinoStage, victim: PieceView, blow: THREE.Vector3)
   if (!victim.container.parent || stage.disposed()) return;
   victim.dissolveUniforms.uDissolveEmber.value.setRGB(0, 0, 0);
   kickDust(stage, victim.container.position, 0.6, blow);
+  audio.cue("dinosaurs/carcass-dust", { pan: stage.pan(victim.container.position), duration: 1.15, weight: Math.min(1, 0.35 * victim.displayedHeight) });
   let puffs = 0;
   try {
     await tweens.to({
@@ -753,10 +880,12 @@ function strikeBeat(
   const at = contactPoint(attacker, victim, beat.kind);
   const pan = stage.pan(at);
   const { gore, spark } = goreFor(army);
+  const struck = contactCue(kind, beat);
+  if (struck) audio.cue(struck, { pan });
   if (beat.kind === "land") {
     // Touching down: dust thrown out round the feet.
     kickDust(stage, attacker.container.position, 0.45);
-    audio.groundSlam({ pan, volume: 0.35 });
+    if (kind !== "p") audio.groundSlam({ pan, volume: 0.2 });
     shake.add(0.12);
     return;
   }
@@ -771,8 +900,8 @@ function strikeBeat(
     if (beat.kind === "bite" || beat.kind === "horn") stage.bleed(state.home.clone().setY(BOARD_TOP), blow, army);
   }
   if (spark) effects.spawnBurst(at, spark, 10, { speed: 2.6, life: 0.25, size: 0.04 });
-  audio.impactBoom({ pan, volume: beat.kind === "tail" ? 0.55 : 0.32, weight: beat.kind === "tail" ? 0.6 : 0.25, timbre: "earth" });
-  audio.play("capture", beat.kind === "tail" ? 0.45 : 0.3);
+  audio.impactBoom({ pan, volume: beat.kind === "tail" ? 0.45 : 0.2, weight: beat.kind === "tail" ? 0.6 : 0.25, timbre: "earth" });
+  if (!struck) audio.play("capture", 0.3);
   shake.add(beat.kind === "tail" ? 0.28 : 0.12);
   stage.freeze(beat.kind === "tail" ? 0.06 : 0.035);
   if (beat.kind === "tail") state.knock(tweens, tailSweep(attacker, victim, blow, sweep));
@@ -1009,10 +1138,10 @@ class HornRide {
     const spinAxis = ahead.clone();
     const spin = new THREE.Quaternion();
     const settled = new THREE.Quaternion();
-    audio.bladeWhoosh({ pan: this.stage.pan(start), volume: 0.7, weight: 0.8 });
+    const flight = 0.52;
+    audio.cue("dinosaurs/r-toss", { pan: this.stage.pan(start), duration: flight });
     onRelease();
     if (!this.stage.live()) return;
-    const flight = 0.52;
     await tweens.to({
       duration: flight,
       easing: Ease.linear,
@@ -1038,8 +1167,8 @@ class HornRide {
       count: Math.max(4, Math.round(this.stage.particles * 0.25)), radius: 0.4, scale: 0.6, growth: 2.6, life: 1.1,
       speed: 1.6, rise: 0.12, color: 0x9c8f7d, opacity: 0.5,
     });
-    audio.groundSlam({ pan: this.stage.pan(land), volume: 0.6 });
-    audio.bodyFall(0.9);
+    audio.groundSlam({ pan: this.stage.pan(land), volume: 0.3 });
+    audio.bodyFall(0.6);
     shake.add(0.3);
   }
 }
@@ -1075,25 +1204,28 @@ async function fightBack(
     await hold(Math.max(0.1, plan.contact * 0.6));
     if (!live()) return;
     landed = await robotVolley(stage.scene, tweens, stage.effects, "p", victim.visual, victim.castOrigin(), target,
-      (at) => audio.impactBoom({ pan: stage.pan(at), timbre: "machine", volume: 0.12 }));
+      (at) => audio.cue("robots/p-shot", { pan: stage.pan(at), volume: 0.8 }));
   } else {
-    if (counter && counter.duration > 0) audio.bladeWhoosh({ pan: stage.pan(target), volume: 0.5, weight: 0.4, delay: Math.max(0, plan.contact - 0.18) });
+    // A dinosaur has no blade to swing: its counter is heard as it lands.
+    if (counter && counter.duration > 0 && army !== "dinosaurs") audio.bladeWhoosh({ pan: stage.pan(target), volume: 0.5, weight: 0.4, delay: Math.max(0, plan.contact - 0.18) });
     await hold(plan.contact);
   }
   if (!live()) return;
-  if (landed) flinch(stage, attacker, army, blow, target);
+  if (landed) flinch(stage, attacker, army, blow, target, victim.kind);
   await hold(plan.answer - plan.contact);
 }
 
 /** The dinosaur takes the hit: bruised, rocked back a step, a spray of its blood and a spark of the weapon. */
-function flinch(stage: DinoStage, attacker: PieceView, army: Army | undefined, blow: THREE.Vector3, at: THREE.Vector3): void {
+function flinch(stage: DinoStage, attacker: PieceView, army: Army | undefined, blow: THREE.Vector3, at: THREE.Vector3, by: PieceKind): void {
   const { effects, tweens, shake } = stage;
   attacker.takeHit(0.75);
   effects.spawnBurst(at, 0x8c1c06, 14, { speed: 1.6, life: 0.5, gravity: 6, size: 0.05, radius: 0.05 });
   // The victim's own weapon throws its own light off the hide (steel, spell, tracer); a dinosaur's bite only bleeds.
   if (army !== "dinosaurs") effects.spawnBurst(at, counterSpark(army), 10, { speed: 2.4, life: 0.25, size: 0.04 });
-  audio.impactBoom({ pan: stage.pan(at), volume: 0.42, weight: 0.3, timbre: army === "wizards" ? "arcane" : army === "robots" ? "machine" : army === "monsters" ? "earth" : "steel" });
-  audio.play("capture", 0.3);
+  audio.impactBoom({ pan: stage.pan(at), volume: 0.42, weight: 0.3, timbre: army === "wizards" ? "arcane" : army === "robots" ? "machine" : army === "monsters" || army === "dinosaurs" ? "earth" : "steel" });
+  const bitten = army === "dinosaurs" ? contactCue(by, { kind: FINISHER[by], kill: false }) : null;
+  if (bitten) audio.cue(bitten, { pan: stage.pan(at), volume: 0.55 });
+  else audio.play("capture", 0.3);
   shake.add(0.16);
   stage.freeze(0.04);
   const base = attacker.container.position.clone();
